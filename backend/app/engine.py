@@ -100,6 +100,7 @@ def run_cob(
     family_mode: bool = False,
     claim_order: str = "chronological",
     initial_accumulators: dict[str, dict[str, Decimal]] | None = None,
+    payer_order: dict[str, dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """Run the explicitly illustrative, non-duplicating mock COB model."""
     work = [dict(claim) for claim in (claims or STANDARD_CLAIMS)]
@@ -126,6 +127,13 @@ def run_cob(
         billed = amount(claim["billed"])
         member = claim["member"]
         primary_id, secondary_id = primary_and_secondary(member)
+        if payer_order and member in payer_order:
+            proposal = payer_order[member]
+            proposed_primary = proposal.get("primary")
+            proposed_secondary = proposal.get("secondary")
+            if proposed_primary not in TERMS or proposed_secondary not in TERMS or proposed_primary == proposed_secondary:
+                raise ValueError(f"Invalid payer order for {member}: expected two distinct known plans")
+            primary_id, secondary_id = proposed_primary, proposed_secondary
         primary_key = _accumulator_key(primary_id, member, family_mode)
         secondary_key = _accumulator_key(secondary_id, member, family_mode)
 
@@ -196,6 +204,7 @@ def run_cob(
         "assumptions": {
             "deductible_mode": "family" if family_mode else "individual",
             "claim_order": claim_order,
+            "payer_order": payer_order or {member: {"primary": MEMBERS[member]["own_plan"], "secondary": MEMBERS[member]["other_plan"]} for member in MEMBERS},
             "each_plan_applies_its_own_normal_benefit_to_the_full_allowed_charge": True,
             "secondary_payment_cap": "lesser of primary member share and secondary normal benefit",
             "accumulators_advance_by_each_plan_normal_adjudication": True,

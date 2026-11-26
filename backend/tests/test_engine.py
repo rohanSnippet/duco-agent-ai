@@ -55,3 +55,19 @@ def test_negative_or_duplicate_payment_invariant_is_reported():
     result = run_cob()
     result["results"][0]["secondary_payment"] = "54001.00"
     assert validate_cob(result)
+
+
+def test_cob_uses_only_two_distinct_known_payer_plans():
+    order = {"aarav": {"primary": "A", "secondary": "B"}}
+    result = run_cob(payer_order=order)
+    surgery = by_id(result, "aarav-acl-surgery")
+    assert surgery["primary_plan"] == "A"
+    assert surgery["secondary_plan"] == "B"
+    assert result["assumptions"]["payer_order"]["aarav"] == order["aarav"]
+
+    try:
+        run_cob(payer_order={"aarav": {"primary": "A", "secondary": "A"}})
+    except ValueError as exc:
+        assert "two distinct known plans" in str(exc)
+    else:
+        raise AssertionError("duplicate payer plans must be rejected")

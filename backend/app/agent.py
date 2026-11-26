@@ -25,6 +25,26 @@ def _transition(trace: list[dict[str, Any]], source: str, target: str, reason: s
     _event(trace, "transition", target, reason, from_state=source, to_state=target)
 
 
+def _resolve_payer_order(
+    proposed: dict[str, dict[str, Any]], trace: list[dict[str, Any]]
+) -> dict[str, dict[str, str]]:
+    """Use model proposals only when they match the enrollment-role rule."""
+    resolved: dict[str, dict[str, str]] = {}
+    for token, member in (("M1", "aarav"), ("M2", "priya")):
+        expected_primary, expected_secondary = primary_and_secondary(member)
+        choice = proposed.get(token, {})
+        if choice.get("primary") == expected_primary and choice.get("secondary") == expected_secondary:
+            resolved[member] = {"primary": expected_primary, "secondary": expected_secondary}
+            _event(trace, "decision", "ORDER_PAYERS", f"Accepted tool-proposed payer order for {token} after enrollment-role validation", member_token=token, primary=expected_primary, secondary=expected_secondary)
+        else:
+            if choice:
+                _event(trace, "reflection", "ORDER_PAYERS", f"Rejected inconsistent payer proposal for {token}; restored the employee-plan-first rule", member_token=token, proposal=choice, expected={"primary": expected_primary, "secondary": expected_secondary})
+            else:
+                _event(trace, "fallback", "ORDER_PAYERS", f"No valid model proposal for {token}; used the verified enrollment-role rule", member_token=token)
+            resolved[member] = {"primary": expected_primary, "secondary": expected_secondary}
+    return resolved
+
+
 def privacy_safe_payload(facts: dict[str, Any] | None = None) -> dict[str, Any]:
     """Only pseudonymized facts are eligible to leave the local process."""
     return {
@@ -206,17 +226,16 @@ def run_case(
     if live:
         agent_mode = "live_openai"
         live_order = live.get("payer_order", {})
-        # The model can reason and select tools, but the deterministic rule validates
-        # its proposal before it affects a payment calculation.
-        expected = {"M1": {"primary": "B", "secondary": "A"}, "M2": {"primary": "A", "secondary": "B"}}
-        if any(live_order.get(token, {}).get("primary") != expected[token]["primary"] for token in expected if token in live_order):
-            _event(trace, "reflection", current, "Model payer proposal failed enrollment-role validation; deterministic coordination rule restored")
+        resolved_payer_order = _resolve_payer_order(live_order, trace)
     else:
         agent_mode = "offline_deterministic_demo"
+        offline_order: dict[str, dict[str, str]] = {}
         for token, member in (("M1", "aarav"), ("M2", "priya")):
             primary, secondary = primary_and_secondary(member)
+            offline_order[token] = {"primary": primary, "secondary": secondary}
             _event(trace, "tool_call", current, "Offline planner selected the coordination-order tool", tool="determine_payer_order", arguments={"member_token": token, "employee_plan": primary, "dependent_plan": secondary}, result={"primary": primary, "secondary": secondary})
-    payer_order = {member: {"primary": MEMBERS[member]["own_plan"], "secondary": MEMBERS[member]["other_plan"]} for member in MEMBERS}
+        resolved_payer_order = _resolve_payer_order(offline_order, trace)
+    payer_order = resolved_payer_order
 
     _transition(trace, current, "AUTH_CHECK", "Check eligibility and prior-authorization rules with both mock insurers")
     current = "AUTH_CHECK"
@@ -230,7 +249,7 @@ def run_case(
 
     _transition(trace, "AUTH_CHECK", "ADJUDICATE", "Run both plans through their independent deductible and coinsurance accumulators")
     current = "ADJUDICATE"
-    cob = run_cob(claims, family_mode=family_mode, claim_order=claim_order)
+    cob = run_cob(claims, family_mode=family_mode, claim_order=claim_order, payer_order=payer_order)
     for claim in cob["results"]:
         for plan in (claim["primary_plan"], claim["secondary_plan"]):
             service_result = pair.for_plan(plan).adjudicate(claim["id"], claim["billed"])
@@ -247,7 +266,7 @@ def run_case(
         _event(trace, "reflection", current, "COB invariant failed; route back to deterministic adjudication", errors=errors, repair_attempt=validation_attempt)
         _transition(trace, current, "ADJUDICATE", "Recompute payer shares from the immutable claim and accumulator inputs")
         current = "ADJUDICATE"
-        cob = run_cob(claims, family_mode=family_mode, claim_order=claim_order)
+        cob = run_cob(claims, family_mode=family_mode, claim_order=claim_order, payer_order=payer_order)
         _event(trace, "repair", current, "Deterministic COB calculation rerun", repair_attempt=validation_attempt)
         _transition(trace, current, "VALIDATE", "Recheck all non-duplication and reconciliation invariants")
         current = "VALIDATE"

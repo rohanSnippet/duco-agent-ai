@@ -10,6 +10,44 @@ def test_minimized_openai_payload_contains_no_names_or_member_ids():
     assert "M1" in payload and "M2" in payload
 
 
+def test_model_payer_order_is_accepted_only_after_employee_role_validation():
+    trace = []
+    resolved = agent._resolve_payer_order(
+        {
+            "M1": {"primary": "B", "secondary": "A"},
+            "M2": {"primary": "B", "secondary": "A"},
+        },
+        trace,
+    )
+    assert resolved == {
+        "aarav": {"primary": "B", "secondary": "A"},
+        "priya": {"primary": "A", "secondary": "B"},
+    }
+    assert any(event["kind"] == "decision" for event in trace)
+    assert any(event["kind"] == "reflection" for event in trace)
+
+
+def test_validated_model_order_is_passed_into_cob_engine(monkeypatch):
+    facts = parse_claim_facts(DEMO_TEXT["invoice"], DEMO_TEXT["mri"], DEMO_TEXT["estimate"])
+    sources = {
+        name: {"text": DEMO_TEXT[name] if name != "user_query" else DEMO_TEXT["query"], "confidence": 0.99, "method": "test"}
+        for name in ("invoice", "mri", "estimate", "user_query")
+    }
+    proposed = {
+        "M1": {"primary": "B", "secondary": "A"},
+        "M2": {"primary": "A", "secondary": "B"},
+    }
+    monkeypatch.setattr(agent, "_extract", lambda *_args, **_kwargs: (facts, sources))
+    monkeypatch.setattr(agent, "_run_live_tool_loop", lambda *_args, **_kwargs: {"mode": "openai_tool_loop", "model": "test-model", "payer_order": proposed})
+
+    result = run_case({}, demo=False)
+    claims = {claim["member"]: claim for claim in result["claims"]}
+    assert result["mode"] == "live_openai"
+    assert claims["aarav"]["primary_plan"] == "B"
+    assert claims["priya"]["primary_plan"] == "A"
+    assert result["payer_order"]["aarav"] == {"primary": "B", "secondary": "A"}
+
+
 def test_invoice_and_estimate_reconcile_without_fabricated_pt_units():
     facts = parse_claim_facts(DEMO_TEXT["invoice"], DEMO_TEXT["mri"], DEMO_TEXT["estimate"])
     assert facts["invoice_total"] == 30000
