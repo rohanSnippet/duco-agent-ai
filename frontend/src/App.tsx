@@ -15,7 +15,10 @@ export default function App() {
   const [scenario, setScenario] = useState("standard");
   const [files, setFiles] = useState<File[]>([]);
   const [context, setContext] = useState<Record<string, unknown>>({});
-  const [turns, setTurns] = useState<{user: string; reply: string; complete: boolean}[]>([]);
+  const [claimName, setClaimName] = useState("Claim 1");
+  const [newClaim, setNewClaim] = useState("");
+  const [planner, setPlanner] = useState("");
+  const [turns, setTurns] = useState<{user: string; reply: string; complete: boolean; claim: string; trace: string[]; notice?: string}[]>([]);
   const [playing, setPlaying] = useState(false);
 
   useEffect(() => () => window.speechSynthesis?.cancel(), []);
@@ -57,7 +60,9 @@ export default function App() {
       if (!controller.signal.aborted) {
         if (data.status === "clarify" || data.status === "resolved") {
           setContext(data.context);
-          setTurns(prev => [...prev, {user: [question, ...files.map(file => file.name)].filter(Boolean).join(" · "), reply: data.message, complete: data.status === "resolved"}]);
+          setClaimName(data.context.active || claimName);
+          setPlanner(data.planner || "Deterministic planner");
+          setTurns(prev => [...prev, {user: [question, ...files.map(file => file.name)].filter(Boolean).join(" · "), reply: data.message, complete: data.status === "resolved", claim: data.context.active || claimName, notice: data.planner_notice, trace: (data.trace || []).map((step: {claim: string; planner: string; tool: string}) => [step.claim, step.planner, step.tool].join(" · "))}]);
           setResult(null);
           setFiles([]);
           setQuestion("");
@@ -65,6 +70,8 @@ export default function App() {
           return;
         }
         setTurns([]);
+        setPlanner("");
+        setClaimName("Claim 1");
         setContext({});
         setResult(data);
         setStatus("Analysis complete. Review the results below.");
@@ -102,6 +109,7 @@ export default function App() {
     return analyze(async signal => {
       const form = new FormData();
       form.set("user_query", question.trim());
+      form.set("claim", claimName);
       form.set("context", JSON.stringify(context));
       files.forEach(file => form.append("files", file));
       return fetch(`${API}/api/analyze`, { method: "POST", body: form, signal });
@@ -132,17 +140,26 @@ export default function App() {
     <main className="app-shell">
       <header className="topbar">
         <a className="brand" href="#top"><img className="duco-logo" src="/duco.png" alt="" /><span>DuCO<span className="brand-light">·Agent</span></span></a>
-        <div className="topbar-right"><button className="theme-control" aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"} onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>{theme === "dark" ? <Sun/> : <Moon/>}</button><span className="private-pill" aria-label="Active planner"><ShieldCheck size={14} />{result?.mode === "live_openai" ? "LIVE OPENAI PLANNER" : "DETERMINISTIC DEMO · NO API KEY"}</span></div>
+        <div className="topbar-right"><button className="theme-control" aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"} onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>{theme === "dark" ? <Sun/> : <Moon/>}</button><span className="private-pill" aria-label="Active planner"><ShieldCheck size={14} />{planner || (result ? (result.mode === "live_openai" ? "Live OpenAI" : "Deterministic planner") : "Planner ready")}</span></div>
       </header>
       <section className="intake" id="top">
         <h1>Coverage review</h1>
-        <p>Start with a question or any relevant document. Answer follow-up questions here as the case develops.</p>
+        <p>Start with a question or any relevant document. For several claims in one message, put each under a separate “Claim: name” heading.</p>
         {turns.length > 0 && <section aria-label="Case conversation">
           {turns.map((turn, index) => <article className="panel detail-panel" key={index}>
-            <strong>You</strong><p>{turn.user}</p><strong>{turn.complete ? "Result" : "Follow-up"}</strong>
+            <strong>{turn.claim} · You</strong><p>{turn.user}</p><strong>{turn.complete ? "Result" : "Follow-up"}</strong>
             <p style={{whiteSpace:"pre-line"}}>{turn.reply}</p>
+            {turn.notice && <p>{turn.notice}</p>}
+            {turn.trace.length > 0 && <details><summary>Planner actions</summary><ul>{turn.trace.map((item,i) => <li key={i}>{item}</li>)}</ul></details>}
           </article>)}
-          <button className="secondary-button" disabled={busy} onClick={() => { setContext({}); setTurns([]); setFiles([]); setQuestion(""); setStatus(""); setError(""); }}>Start a new claim</button>
+          <fieldset disabled={busy}><legend>Claims in this conversation</legend>
+            <label>Current claim <select value={claimName} onChange={e => { setClaimName(e.target.value); setFiles([]); setQuestion(""); }}>
+              {Array.from(new Set([...Object.keys(context.claims || {}), claimName])).map(name => <option key={name}>{name}</option>)}
+            </select></label>
+            <label>New claim name <input value={newClaim} maxLength={100} onChange={e => setNewClaim(e.target.value)} /></label>
+            <button type="button" disabled={!newClaim.trim() || Object.keys(context.claims || {}).includes(newClaim.trim())}
+              onClick={() => { setClaimName(newClaim.trim()); setNewClaim(""); setQuestion(""); setFiles([]); }}>Add claim</button>
+          </fieldset>
         </section>}
         <div className="composer" ref={composer} onKeyDown={e => { if (e.key === "Escape") { setOpen(false); composer.current?.querySelector("button")?.focus(); } }}>
           <button className="add" disabled={busy} aria-label="Add case input" aria-expanded={open} onClick={() => setOpen(!open)}><Plus/></button>
