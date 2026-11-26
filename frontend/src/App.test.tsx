@@ -61,6 +61,21 @@ describe("assessment results UI", () => {
     localStorage.removeItem("duco-theme");
   });
 
+  it("shows pending feedback, aborts the request and allows retry", async () => {
+    vi.mocked(fetch).mockImplementationOnce(() => new Promise(() => {}));
+    render(<App />);
+    const run = screen.getByRole("button", { name: /run sample case/i });
+    fireEvent.click(run);
+    expect(run).toBeDisabled();
+    expect(screen.getByRole("status")).toHaveTextContent("Processing the sample case");
+    const signal = vi.mocked(fetch).mock.calls[0][1]?.signal;
+    fireEvent.click(screen.getByRole("button", { name: "Stop request" }));
+    expect(signal?.aborted).toBe(true);
+    expect(run).toBeEnabled();
+    fireEvent.click(run);
+    await screen.findByText("Your coverage at a glance");
+  });
+
   it("submits case documents from one picker with a typed question", async () => {
     const { container } = render(<App />);
     const picker = container.querySelector('input[type="file"]')!;

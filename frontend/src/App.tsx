@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Activity, ArrowDown, AudioLines, Plus, Sun, Moon, Send, CircleAlert, FileText, Play, ShieldCheck, Sparkles, VolumeX } from "lucide-react";
+import { Square, LoaderCircle, ArrowDown, AudioLines, Plus, Sun, Moon, Send, CircleAlert, FileText, Play, ShieldCheck, Sparkles, VolumeX } from "lucide-react";
 import CostFlow from "./CostFlow";
 import { inr } from "./format";
 import type { Analysis, Letter } from "./types";
@@ -36,30 +36,61 @@ export default function App() {
     return () => document.removeEventListener("pointerdown", dismiss);
   }, []);
 
-  async function runDemo() {
-    setBusy(true); setError("");
+  const pending = useRef<AbortController | null>(null);
+  const [status, setStatus] = useState("");
+  useEffect(() => () => pending.current?.abort(), []);
+
+  async function analyze(request: (signal: AbortSignal) => Promise<Response>, message: string) {
+    if (pending.current) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    setBusy(true);
+    setOpen(false);
+    setError("");
+    setStatus(message);
     try {
-      const params = new URLSearchParams({ scenario, deductible_mode: mode, claim_order: order });
-      const response = await fetch(`${API}/api/analyze/demo?${params}`, { method: "POST" });
+      const response = await request(controller.signal);
       if (!response.ok) throw new Error(await response.text());
-      setResult(await response.json());
-    } catch (err) { setError(err instanceof Error ? err.message : "Could not run the demo"); }
-    finally { setBusy(false); }
+      const data = await response.json();
+      if (!controller.signal.aborted) {
+        setResult(data);
+        setStatus("Analysis complete. Review the results below.");
+      }
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        setError(err instanceof Error ? err.message : "Analysis failed. Please retry.");
+        setStatus("");
+      }
+    } finally {
+      if (pending.current === controller) {
+        pending.current = null;
+        setBusy(false);
+      }
+    }
+  }
+
+  function stop() {
+    pending.current?.abort();
+    pending.current = null;
+    setBusy(false);
+    setStatus("Request stopped. Your inputs are ready to use again.");
+  }
+
+  function runDemo() {
+    const params = new URLSearchParams({ scenario, deductible_mode: mode, claim_order: order });
+    return analyze(signal => fetch(`${API}/api/analyze/demo?${params}`, { method: "POST", signal }), "Processing the sample case…");
   }
 
   async function runUploads() {
     if (!files.invoice || !files.mri || !files.estimate || (!question.trim() && !files.query)) { setError("Select the PT invoice, MRI report, surgeon estimate, and type a question or attach a transcript."); return; }
-    setBusy(true); setError("");
-    try {
+    const { invoice, mri, estimate } = files;
+    return analyze(async signal => {
       const form = new FormData();
       form.set("user_query", question.trim() || await files.query!.text());
       form.set("deductible_mode", mode); form.set("claim_order", order); form.set("scenario", scenario);
-      form.set("priya_pt_invoice", files.invoice); form.set("aarav_mri_report", files.mri); form.set("surgeon_estimate", files.estimate);
-      const response = await fetch(`${API}/api/analyze`, { method: "POST", body: form });
-      if (!response.ok) throw new Error(await response.text());
-      setResult(await response.json());
-    } catch (err) { setError(err instanceof Error ? err.message : "Could not analyze the files"); }
-    finally { setBusy(false); }
+      form.set("priya_pt_invoice", invoice); form.set("aarav_mri_report", mri); form.set("surgeon_estimate", estimate);
+      return fetch(`${API}/api/analyze`, { method: "POST", body: form, signal });
+    }, "Processing your documents and estimating coverage…");
   }
 
   function toggleSpeech() {
@@ -85,14 +116,14 @@ export default function App() {
   return (
     <main className="app-shell">
       <header className="topbar">
-        <a className="brand" href="#top"><span className="brand-mark"><Activity size={20} /></span><span>DuCO<span className="brand-light">·Agent</span></span></a>
+        <a className="brand" href="#top"><img className="duco-logo" src="/duco.png" alt="" /><span>DuCO<span className="brand-light">·Agent</span></span></a>
         <div className="topbar-right"><button className="theme-control" aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"} onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>{theme === "dark" ? <Sun/> : <Moon/>}</button><span className="private-pill" aria-label="Active planner"><ShieldCheck size={14} />{result?.mode === "live_openai" ? "LIVE OPENAI PLANNER" : "DETERMINISTIC DEMO · NO API KEY"}</span></div>
       </header>
       <section className="intake" id="top">
-        <h1>Explore your coverage</h1>
+        <h1>Coverage review</h1>
         <p>Add your invoice, MRI report and surgeon estimate to see how the two plans share the bill.</p>
         <div className="composer" ref={composer} onKeyDown={e => { if (e.key === "Escape") { setOpen(false); composer.current?.querySelector("button")?.focus(); } }}>
-          <button className="add" aria-label="Add case input" aria-expanded={open} onClick={() => setOpen(!open)}><Plus/></button>
+          <button className="add" disabled={busy} aria-label="Add case input" aria-expanded={open} onClick={() => setOpen(!open)}><Plus/></button>
           {open && <div className="attachment-options" aria-label="Input options">
             {(Object.keys(choices) as Array<keyof typeof files>).map(key => <button key={key} onClick={() => {
               role.current = key;
@@ -107,12 +138,23 @@ export default function App() {
             if (file) setFiles(prev => ({ ...prev, [key]: file }));
             e.target.value = "";
           }}/>
-          <textarea aria-label="Coverage question" rows={2} placeholder="Ask about a bill or paste your voice transcript…" value={question} onChange={e => setQuestion(e.target.value)}/>
-          <button className="send" disabled={busy} aria-label="Analyze selected files" onClick={runUploads}><Send size={19}/></button>
+          <textarea readOnly={busy} aria-label="Coverage question" rows={2} placeholder="Ask about a bill or paste your voice transcript…" value={question} onChange={e => setQuestion(e.target.value)}/>
+          <button className="send" aria-label={busy ? "Stop request" : "Analyze selected files"} title={busy ? "Stop request" : "Send for analysis"} onClick={busy ? stop : runUploads}>{busy ? <Square size={18} fill="currentColor"/> : <Send size={19}/>}</button>
         </div>
-        <div className="file-chips">{Object.entries(files).map(([key,file]) => file && <button key={key} aria-label={`Remove ${file.name}`} onClick={() => setFiles(prev => ({ ...prev, [key]: undefined }))}>{file.name} ×</button>)}</div>
+        <div role="status" className="request-status">{busy && <LoaderCircle size={17} aria-hidden="true"/>}{status}</div>
+        <div className="file-chips">{Object.entries(files).map(([key,file]) => file && <button key={key} disabled={busy} aria-label={`Remove ${file.name}`} onClick={() => setFiles(prev => ({ ...prev, [key]: undefined }))}>{file.name} ×</button>)}</div>
         {error && <div role="alert" className="error-box">{error}</div>}
       </section>
+
+      <details className="case-help">
+        <summary>Help · How to use DuCO-Agent</summary>
+        <ol>
+          <li>Choose <strong>Run sample case</strong> to explore the example without adding files.</li>
+          <li>For document analysis, use <strong>+</strong> to attach a clear invoice image, MRI report PDF and estimate image. Type your question or attach a transcript.</li>
+          <li>Try “Which plan pays first, and how much will we owe?” Choose your deductible and claim order, then press Send.</li>
+          <li>Check the extracted amounts and missing information before using the estimate. Review the draft letters with your provider.</li>
+        </ol>
+      </details>
 
       <section className="workbench panel">
         <div className="panel-title-row"><div><span className="eyebrow">SAMPLE SCENARIO</span><h2>Try the household example</h2></div><span className="offline-label"><span className="status-dot" /> Offline demo available</span></div>

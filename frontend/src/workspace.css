@@ -33,3 +33,28 @@ body {background:var(--canvas);color:var(--ink);font-family:"DM Sans","Segoe UI"
 [data-theme=dark] .flow-row,[data-theme=dark] .flow-bill {fill:var(--soft);stroke:var(--line)}
 [data-theme=dark] .flow-svg text {fill:var(--ink)}
 @media(max-width:580px){.app-shell{padding:0 14px 24px}.private-pill{font-size:8px}.topbar-right{gap:6px}.composer{gap:6px}.intake{padding-inline:0}.controls-grid{grid-template-columns:1fr}}
+
+:root { --canvas:#faf9f3; --action:#16533e; --soft:#eef2e9; --line:#cdd5c8 }
+:root[data-theme="dark"] { --canvas:#121a16; --surface:#202a24; --action:#b4e2c5; --action-ink:#132a1e; --soft:#2b372e; --line:#455448 }
+body { min-width:0 }
+.duco-logo { width:42px;height:42px;border-radius:9px }
+.intake { background:none;text-align:left;padding:clamp(28px,5vw,70px) 0 12px }
+.intake h1 { font-family:Georgia,serif;font-weight:normal;letter-spacing:-.045em;border-left:5px solid #df9c19;padding-left:16px }
+.intake>p { margin:16px 0 24px }
+.composer { margin:0;max-width:none;border-radius:12px;box-shadow:0 3px 12px #1735210b }
+.composer textarea:focus { outline:none;border:0;box-shadow:none }
+.case-help { margin:0 0 24px;border-bottom:1px solid var(--line);padding:12px 0;color:var(--ink) }
+.case-help summary {cursor:pointer;font-weight:600;width:fit-content;padding:6px 0}
+.case-help li { margin:8px 0;line-height:1.5 }
+.request-status {display:flex;align-items:center;gap:8px;color:var(--sub);font-size:.95rem}
+.request-status:not(:empty) {margin-top:12px}
+.request-status svg {animation:spin 1s linear infinite}
+@media(prefers-reduced-motion:reduce){.request-status svg,.spinner{animation:none}}
+@media(max-width:720px){
+  .topbar,.topbar-right,.results-heading,.section-heading,.panel-title-row,.letter-top,footer {flex-wrap:wrap;gap:8px;height:auto}
+  .topbar{padding:12px 0}.private-pill{white-space:normal}
+  .claim-grid,.split-section,.letter-grid,.audio-panel,.notice-grid,.summary-cards,.controls-grid {grid-template-columns:minmax(0,1fr)}
+  .trace-row {grid-template-columns:24px minmax(0,1fr)}.trace-message{grid-column:2}.trace-kind{display:none}
+  .app-shell {overflow-wrap:anywhere}.controls-grid select{min-width:0;width:100%}
+  .flow-svg{min-height:0}.audio-panel blockquote,.detail-panel,.letter-card{min-width:0}
+}
