@@ -10,6 +10,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 load_dotenv()
 
+from .households import router as households_router
+from .intake import converse
 from .agent import run_case
 from .engine import TERMS
 from .extraction import make_demo_files
@@ -23,6 +25,7 @@ class Settings(BaseSettings):
 
 settings = Settings()
 app = FastAPI(title="DuCO-Agent", version="0.1.0", description="Local assessment demo with fictional insurer APIs")
+app.include_router(households_router)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[settings.allowed_origin],
@@ -86,7 +89,10 @@ def analyze_demo(
     return run_case(make_demo_files(), scenario=scenario, family_mode=family_mode, claim_order=order, demo=True)
 
 
-@app.post("/api/analyze")
+app.post("/api/analyze")(converse)
+
+
+@app.post("/api/analyze/legacy")
 async def analyze_uploads(
     user_query: str = Form(...),
     deductible_mode: str = Form("individual"),
@@ -133,3 +139,5 @@ def mock_claim(plan: str, request: ClaimRequest) -> dict[str, Any]:
     if plan not in TERMS:
         raise HTTPException(404, "Unknown mock plan")
     return external_mock_services["standard"].for_plan(plan).adjudicate(request.claim_id, request.amount)
+
+

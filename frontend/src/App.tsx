@@ -13,7 +13,9 @@ export default function App() {
   const [mode, setMode] = useState("individual");
   const [order, setOrder] = useState("chronological");
   const [scenario, setScenario] = useState("standard");
-  const [files, setFiles] = useState<{ invoice?: File; mri?: File; estimate?: File; query?: File }>({});
+  const [files, setFiles] = useState<File[]>([]);
+  const [context, setContext] = useState<Record<string, unknown>>({});
+  const [turns, setTurns] = useState<{user: string; reply: string; complete: boolean}[]>([]);
   const [playing, setPlaying] = useState(false);
 
   useEffect(() => () => window.speechSynthesis?.cancel(), []);
@@ -21,9 +23,9 @@ export default function App() {
   const [open, setOpen] = useState(false);
   const [theme, setTheme] = useState(() => localStorage.getItem("duco-theme") ?? (window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
   const picker = useRef<HTMLInputElement>(null);
-  const role = useRef<keyof typeof files>("invoice");
+
   const composer = useRef<HTMLDivElement>(null);
-  const choices = { invoice: ["Invoice image", ".png,.jpg,.jpeg"], mri: ["MRI report", ".pdf"], estimate: ["Estimate image", ".png,.jpg,.jpeg"], query: ["Voice transcript", ".txt"] };
+  const choices = [["Image", ".png,.jpg,.jpeg"], ["PDF document", ".pdf"], ["Text or voice transcript", ".txt"]];
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     localStorage.setItem("duco-theme", theme);
@@ -53,6 +55,17 @@ export default function App() {
       if (!response.ok) throw new Error(await response.text());
       const data = await response.json();
       if (!controller.signal.aborted) {
+        if (data.status === "clarify" || data.status === "resolved") {
+          setContext(data.context);
+          setTurns(prev => [...prev, {user: [question, ...files.map(file => file.name)].filter(Boolean).join(" · "), reply: data.message, complete: data.status === "resolved"}]);
+          setResult(null);
+          setFiles([]);
+          setQuestion("");
+          setStatus(data.status === "clarify" ? "More information needed." : "Case reviewed.");
+          return;
+        }
+        setTurns([]);
+        setContext({});
         setResult(data);
         setStatus("Analysis complete. Review the results below.");
       }
@@ -82,13 +95,15 @@ export default function App() {
   }
 
   async function runUploads() {
-    if (!files.invoice || !files.mri || !files.estimate || (!question.trim() && !files.query)) { setError("Select the PT invoice, MRI report, surgeon estimate, and type a question or attach a transcript."); return; }
-    const { invoice, mri, estimate } = files;
+    if (!files.length && !question.trim()) {
+      setError("Enter a question or attach a document.");
+      return;
+    }
     return analyze(async signal => {
       const form = new FormData();
-      form.set("user_query", question.trim() || await files.query!.text());
-      form.set("deductible_mode", mode); form.set("claim_order", order); form.set("scenario", scenario);
-      form.set("priya_pt_invoice", invoice); form.set("aarav_mri_report", mri); form.set("surgeon_estimate", estimate);
+      form.set("user_query", question.trim());
+      form.set("context", JSON.stringify(context));
+      files.forEach(file => form.append("files", file));
       return fetch(`${API}/api/analyze`, { method: "POST", body: form, signal });
     }, "Processing your documents and estimating coverage…");
   }
@@ -121,28 +136,33 @@ export default function App() {
       </header>
       <section className="intake" id="top">
         <h1>Coverage review</h1>
-        <p>Add your invoice, MRI report and surgeon estimate to see how the two plans share the bill.</p>
+        <p>Start with a question or any relevant document. Answer follow-up questions here as the case develops.</p>
+        {turns.length > 0 && <section aria-label="Case conversation">
+          {turns.map((turn, index) => <article className="panel detail-panel" key={index}>
+            <strong>You</strong><p>{turn.user}</p><strong>{turn.complete ? "Result" : "Follow-up"}</strong>
+            <p style={{whiteSpace:"pre-line"}}>{turn.reply}</p>
+          </article>)}
+          <button className="secondary-button" disabled={busy} onClick={() => { setContext({}); setTurns([]); setFiles([]); setQuestion(""); setStatus(""); setError(""); }}>Start a new claim</button>
+        </section>}
         <div className="composer" ref={composer} onKeyDown={e => { if (e.key === "Escape") { setOpen(false); composer.current?.querySelector("button")?.focus(); } }}>
           <button className="add" disabled={busy} aria-label="Add case input" aria-expanded={open} onClick={() => setOpen(!open)}><Plus/></button>
           {open && <div className="attachment-options" aria-label="Input options">
-            {(Object.keys(choices) as Array<keyof typeof files>).map(key => <button key={key} onClick={() => {
-              role.current = key;
-              if (picker.current) { picker.current.accept = choices[key][1]; picker.current.click(); }
+            {choices.map(([label, accept]) => <button key={label} onClick={() => {
+              if (picker.current) { picker.current.accept = accept; picker.current.click(); }
               setOpen(false);
-            }}>{choices[key][0]} <small>{choices[key][1]}</small></button>)}
+            }}>{label} <small>{accept}</small></button>)}
             <button onClick={() => { setOpen(false); composer.current?.querySelector("textarea")?.focus(); }}>Type or paste a question</button>
           </div>}
-          <input hidden ref={picker} type="file" onChange={e => {
-            const file = e.target.files?.[0];
-            const key = role.current;
-            if (file) setFiles(prev => ({ ...prev, [key]: file }));
+          <input hidden multiple ref={picker} type="file" onChange={e => {
+            const added = Array.from(e.target.files ?? []);
+            setFiles(prev => [...prev, ...added]);
             e.target.value = "";
           }}/>
           <textarea readOnly={busy} aria-label="Coverage question" rows={2} placeholder="Ask about a bill or paste your voice transcript…" value={question} onChange={e => setQuestion(e.target.value)}/>
           <button className="send" aria-label={busy ? "Stop request" : "Analyze selected files"} title={busy ? "Stop request" : "Send for analysis"} onClick={busy ? stop : runUploads}>{busy ? <Square size={18} fill="currentColor"/> : <Send size={19}/>}</button>
         </div>
         <div role="status" className="request-status">{busy && <LoaderCircle size={17} aria-hidden="true"/>}{status}</div>
-        <div className="file-chips">{Object.entries(files).map(([key,file]) => file && <button key={key} disabled={busy} aria-label={`Remove ${file.name}`} onClick={() => setFiles(prev => ({ ...prev, [key]: undefined }))}>{file.name} ×</button>)}</div>
+        <div className="file-chips">{files.map((file,key) => <button key={key} disabled={busy} aria-label={`Remove ${file.name}`} onClick={() => setFiles(prev => prev.filter((_, i) => i !== key))}>{file.name} ×</button>)}</div>
         {error && <div role="alert" className="error-box">{error}</div>}
       </section>
 
@@ -150,7 +170,7 @@ export default function App() {
         <summary>Help · How to use DuCO-Agent</summary>
         <ol>
           <li>Choose <strong>Run sample case</strong> to explore the example without adding files.</li>
-          <li>For document analysis, use <strong>+</strong> to attach a clear invoice image, MRI report PDF and estimate image. Type your question or attach a transcript.</li>
+          <li>For document analysis, use <strong>+</strong> to attach any available image, PDF or text. A typed question alone can start a case.</li>
           <li>Try “Which plan pays first, and how much will we owe?” Choose your deductible and claim order, then press Send.</li>
           <li>Check the extracted amounts and missing information before using the estimate. Review the draft letters with your provider.</li>
         </ol>
