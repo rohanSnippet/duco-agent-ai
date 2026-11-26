@@ -69,17 +69,17 @@ export default function App() {
     <main className="app-shell">
       <header className="topbar">
         <a className="brand" href="#top"><span className="brand-mark"><Activity size={20} /></span><span>DuCO<span className="brand-light">·Agent</span></span></a>
-        <div className="topbar-right"><span className="private-pill"><ShieldCheck size={14} /> PRIVATE CASE DEMO</span><span className="avatar">DS</span></div>
+        <div className="topbar-right"><span className="private-pill" aria-label="Active planner"><ShieldCheck size={14} />{result?.mode === "live_openai" ? "LIVE OPENAI PLANNER" : "DETERMINISTIC DEMO · NO API KEY"}</span></div>
       </header>
       <section className="hero" id="top">
         <div className="hero-copy">
           <span className="eyebrow"><Sparkles size={14} /> COORDINATION OF BENEFITS</span>
           <h1>Two plans.<br /><em>One clear picture.</em></h1>
-          <p>See how Priya and Aarav's mock coverage coordinates across both employer plans, with every rupee accounted for.</p>
+          <p>Coordinate household coverage, compare payer order, and estimate each member's share from the documents provided.</p>
           <div className="hero-flags"><span><BadgeCheck size={15} /> Local document processing</span><span><BadgeCheck size={15} /> Mock insurer endpoints</span></div>
         </div>
         <div className="hero-card">
-          <div className="case-top"><span className="case-icon"><Activity size={18} /></span><span className="case-status">ASSESSMENT CASE</span><span className="case-id">DUCO · 001</span></div>
+          <div className="case-top"><span className="case-icon"><Activity size={18} /></span><span className="case-status">SAMPLE SCENARIO</span><span className="case-id">ILLUSTRATIVE</span></div>
           <div className="case-person"><span className="person-avatar aarav">AS</span><div><strong>Aarav Sen</strong><small>ACL reconstruction · Plan B first</small></div><span className="case-amount">₹4.5L</span></div>
           <div className="case-person"><span className="person-avatar priya">PS</span><div><strong>Priya Sen</strong><small>Physical therapy · Plan A first</small></div><span className="case-amount">₹30K</span></div>
           <div className="case-divider" />
