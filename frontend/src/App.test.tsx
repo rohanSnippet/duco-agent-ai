@@ -49,4 +49,32 @@ describe("assessment results UI", () => {
     expect(screen.getByText(/Family mode shares each plan's deductible/)).toBeInTheDocument();
     expect(screen.getByText(/Plan B's ₹10,000 deductible is used before Priya's PT claim/)).toBeInTheDocument();
   });
+
+  it("switches themes and retains the preference on remount", () => {
+    localStorage.setItem("duco-theme", "light");
+    const first = render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Switch to dark mode" }));
+    first.unmount();
+    render(<App />);
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(screen.getByRole("button", { name: "Switch to light mode" })).toBeVisible();
+    localStorage.removeItem("duco-theme");
+  });
+
+  it("submits case documents from one picker with a typed question", async () => {
+    const { container } = render(<App />);
+    const picker = container.querySelector('input[type="file"]')!;
+    for (const [choice, filename] of [["Invoice image", "bill.png"], ["MRI report", "report.pdf"], ["Estimate image", "quote.jpg"]]) {
+      fireEvent.click(screen.getByRole("button", { name: "Add case input" }));
+      fireEvent.click(screen.getByRole("button", { name: new RegExp(choice) }));
+      fireEvent.change(picker, { target: { files: [new File(["fixture"], filename)] } });
+      expect(screen.getByRole("button", { name: "Remove " + filename })).toBeVisible();
+    }
+    fireEvent.change(screen.getByRole("textbox", { name: "Coverage question" }), { target: { value: "Who pays first?" } });
+    fireEvent.click(screen.getByRole("button", { name: "Analyze selected files" }));
+    await screen.findByText("Your coverage at a glance");
+    const body = vi.mocked(fetch).mock.calls[0][1]?.body as FormData;
+    expect(body.get("user_query")).toBe("Who pays first?");
+    expect((body.get("aarav_mri_report") as File).name).toBe("report.pdf");
+  });
 });

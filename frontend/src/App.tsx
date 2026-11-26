@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
-import { Activity, ArrowDown, AudioLines, BadgeCheck, CircleAlert, FileText, Play, ShieldCheck, Sparkles, Upload, VolumeX } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Activity, ArrowDown, AudioLines, Plus, Sun, Moon, Send, CircleAlert, FileText, Play, ShieldCheck, Sparkles, VolumeX } from "lucide-react";
 import CostFlow from "./CostFlow";
 import { inr } from "./format";
 import type { Analysis, Letter } from "./types";
@@ -17,7 +17,24 @@ export default function App() {
   const [playing, setPlaying] = useState(false);
 
   useEffect(() => () => window.speechSynthesis?.cancel(), []);
-  const total = useMemo(() => result?.claims.reduce((sum, claim) => sum + Number(claim.billed), 0) ?? 0, [result]);
+  const [question, setQuestion] = useState("");
+  const [open, setOpen] = useState(false);
+  const [theme, setTheme] = useState(() => localStorage.getItem("duco-theme") ?? (window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
+  const picker = useRef<HTMLInputElement>(null);
+  const role = useRef<keyof typeof files>("invoice");
+  const composer = useRef<HTMLDivElement>(null);
+  const choices = { invoice: ["Invoice image", ".png,.jpg,.jpeg"], mri: ["MRI report", ".pdf"], estimate: ["Estimate image", ".png,.jpg,.jpeg"], query: ["Voice transcript", ".txt"] };
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem("duco-theme", theme);
+  }, [theme]);
+  useEffect(() => {
+    function dismiss(e: PointerEvent) {
+      if (!composer.current?.contains(e.target as Node)) setOpen(false);
+    }
+    document.addEventListener("pointerdown", dismiss);
+    return () => document.removeEventListener("pointerdown", dismiss);
+  }, []);
 
   async function runDemo() {
     setBusy(true); setError("");
@@ -31,11 +48,11 @@ export default function App() {
   }
 
   async function runUploads() {
-    if (!files.invoice || !files.mri || !files.estimate || !files.query) { setError("Select the PT invoice, MRI report, surgeon estimate, and user query text first."); return; }
+    if (!files.invoice || !files.mri || !files.estimate || (!question.trim() && !files.query)) { setError("Select the PT invoice, MRI report, surgeon estimate, and type a question or attach a transcript."); return; }
     setBusy(true); setError("");
     try {
       const form = new FormData();
-      form.set("user_query", await files.query.text());
+      form.set("user_query", question.trim() || await files.query!.text());
       form.set("deductible_mode", mode); form.set("claim_order", order); form.set("scenario", scenario);
       form.set("priya_pt_invoice", files.invoice); form.set("aarav_mri_report", files.mri); form.set("surgeon_estimate", files.estimate);
       const response = await fetch(`${API}/api/analyze`, { method: "POST", body: form });
@@ -69,27 +86,36 @@ export default function App() {
     <main className="app-shell">
       <header className="topbar">
         <a className="brand" href="#top"><span className="brand-mark"><Activity size={20} /></span><span>DuCO<span className="brand-light">·Agent</span></span></a>
-        <div className="topbar-right"><span className="private-pill" aria-label="Active planner"><ShieldCheck size={14} />{result?.mode === "live_openai" ? "LIVE OPENAI PLANNER" : "DETERMINISTIC DEMO · NO API KEY"}</span></div>
+        <div className="topbar-right"><button className="theme-control" aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"} onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>{theme === "dark" ? <Sun/> : <Moon/>}</button><span className="private-pill" aria-label="Active planner"><ShieldCheck size={14} />{result?.mode === "live_openai" ? "LIVE OPENAI PLANNER" : "DETERMINISTIC DEMO · NO API KEY"}</span></div>
       </header>
-      <section className="hero" id="top">
-        <div className="hero-copy">
-          <span className="eyebrow"><Sparkles size={14} /> COORDINATION OF BENEFITS</span>
-          <h1>Two plans.<br /><em>One clear picture.</em></h1>
-          <p>Coordinate household coverage, compare payer order, and estimate each member's share from the documents provided.</p>
-          <div className="hero-flags"><span><BadgeCheck size={15} /> Local document processing</span><span><BadgeCheck size={15} /> Mock insurer endpoints</span></div>
+      <section className="intake" id="top">
+        <h1>Explore your coverage</h1>
+        <p>Add your invoice, MRI report and surgeon estimate to see how the two plans share the bill.</p>
+        <div className="composer" ref={composer} onKeyDown={e => { if (e.key === "Escape") { setOpen(false); composer.current?.querySelector("button")?.focus(); } }}>
+          <button className="add" aria-label="Add case input" aria-expanded={open} onClick={() => setOpen(!open)}><Plus/></button>
+          {open && <div className="attachment-options" aria-label="Input options">
+            {(Object.keys(choices) as Array<keyof typeof files>).map(key => <button key={key} onClick={() => {
+              role.current = key;
+              if (picker.current) { picker.current.accept = choices[key][1]; picker.current.click(); }
+              setOpen(false);
+            }}>{choices[key][0]} <small>{choices[key][1]}</small></button>)}
+            <button onClick={() => { setOpen(false); composer.current?.querySelector("textarea")?.focus(); }}>Type or paste a question</button>
+          </div>}
+          <input hidden ref={picker} type="file" onChange={e => {
+            const file = e.target.files?.[0];
+            const key = role.current;
+            if (file) setFiles(prev => ({ ...prev, [key]: file }));
+            e.target.value = "";
+          }}/>
+          <textarea aria-label="Coverage question" rows={2} placeholder="Ask about a bill or paste your voice transcript…" value={question} onChange={e => setQuestion(e.target.value)}/>
+          <button className="send" disabled={busy} aria-label="Analyze selected files" onClick={runUploads}><Send size={19}/></button>
         </div>
-        <div className="hero-card">
-          <div className="case-top"><span className="case-icon"><Activity size={18} /></span><span className="case-status">SAMPLE SCENARIO</span><span className="case-id">ILLUSTRATIVE</span></div>
-          <div className="case-person"><span className="person-avatar aarav">AS</span><div><strong>Aarav Sen</strong><small>ACL reconstruction · Plan B first</small></div><span className="case-amount">₹4.5L</span></div>
-          <div className="case-person"><span className="person-avatar priya">PS</span><div><strong>Priya Sen</strong><small>Physical therapy · Plan A first</small></div><span className="case-amount">₹30K</span></div>
-          <div className="case-divider" />
-          <div className="hero-total"><span>Estimated household bill</span><strong>{result ? inr(total) : "₹4,80,000"}</strong></div>
-          <div className="case-note">Illustrative estimates · not an insurer decision</div>
-        </div>
+        <div className="file-chips">{Object.entries(files).map(([key,file]) => file && <button key={key} aria-label={`Remove ${file.name}`} onClick={() => setFiles(prev => ({ ...prev, [key]: undefined }))}>{file.name} ×</button>)}</div>
+        {error && <div role="alert" className="error-box">{error}</div>}
       </section>
 
       <section className="workbench panel">
-        <div className="panel-title-row"><div><span className="eyebrow">RUN THE ASSESSMENT</span><h2>Case workspace</h2></div><span className="offline-label"><span className="status-dot" /> Offline demo available</span></div>
+        <div className="panel-title-row"><div><span className="eyebrow">SAMPLE SCENARIO</span><h2>Try the household example</h2></div><span className="offline-label"><span className="status-dot" /> Offline demo available</span></div>
         <div className="controls-grid">
           <label>Deductible model<select value={mode} onChange={(event) => setMode(event.target.value)}><option value="individual">Individual deductibles</option><option value="family">Family deductible</option></select></label>
           <label>Claim order<select value={order} onChange={(event) => setOrder(event.target.value)}><option value="chronological">Chronological · PT first</option><option value="surgery-first">Surgery first</option></select></label>
@@ -97,8 +123,8 @@ export default function App() {
         </div>
         <div className="assumption-inline"><CircleAlert size={16} /><span>Plan assumptions: A ₹20,000 deductible · 20% coinsurance · ₹1,00,000 cap; B ₹10,000 · 10% · ₹75,000. Zero prior accumulators, in-network, billed equals allowed.</span></div>
         {mode === "family" && <p className="family-note">Family mode shares each plan's deductible and out-of-pocket accumulator across both spouses. Claim order changes rollover: if surgery runs first, Plan B's ₹10,000 deductible is used before Priya's PT claim. See each claim's before/after accumulator trace.</p>}
-        <div className="run-actions"><button className="primary-button" onClick={runDemo} disabled={busy}>{busy ? <span className="spinner" /> : <Sparkles size={17} />}{busy ? "Working through the case…" : "Run sample case"}<ArrowDown size={16} /></button><span className="or-label">OR</span><div className="upload-group"><label className="upload-button"><Upload size={16} />PT invoice<input type="file" accept="image/png,image/jpeg" onChange={(event) => setFiles((prev) => ({ ...prev, invoice: event.target.files?.[0] }))} /></label><label className="upload-button"><Upload size={16} />MRI PDF<input type="file" accept="application/pdf" aria-label="MRI report PDF" onChange={(event) => setFiles((prev) => ({ ...prev, mri: event.target.files?.[0] }))} /></label><label className="upload-button"><Upload size={16} />Estimate<input type="file" accept="image/png,image/jpeg" aria-label="Surgeon estimate image" onChange={(event) => setFiles((prev) => ({ ...prev, estimate: event.target.files?.[0] }))} /></label><label className="upload-button"><Upload size={16} />Query TXT<input type="file" accept="text/plain,.txt" onChange={(event) => setFiles((prev) => ({ ...prev, query: event.target.files?.[0] }))} /></label><button className="secondary-button" onClick={runUploads} disabled={busy}>Analyze selected files</button></div></div>
-        {error && <div className="error-box" role="alert">{error}</div>}
+        <div className="run-actions"><button className="primary-button" onClick={runDemo} disabled={busy}>{busy ? <span className="spinner" /> : <Sparkles size={17} />}{busy ? "Working through the case…" : "Run sample case"}<ArrowDown size={16} /></button></div>
+
       </section>
 
       {result && <>
