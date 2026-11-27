@@ -17,7 +17,7 @@ export default function App() {
   const [files, setFiles] = useState<File[]>([]);
   const [context, setContext] = useState<Record<string, unknown>>({});
   const [planner, setPlanner] = useState("");
-  const [turns, setTurns] = useState<{user:string; components:unknown[]; trace:string[]}[]>([]);
+  const [turns, setTurns] = useState<{ user: string; components: unknown[]; trace: string[] }[]>([]);
   const [playing, setPlaying] = useState(false);
 
   useEffect(() => () => window.speechSynthesis?.cancel(), []);
@@ -67,10 +67,12 @@ export default function App() {
             throw new Error("The response could not be displayed. Your inputs are ready to retry.");
           setContext(data.context);
           setPlanner(data.planner);
-          setTurns(prev => [...prev, {user: submitted, components:data.components, trace:Array.isArray(data.trace)?data.trace.filter((v:unknown)=>typeof v==="string"):[]}]);
-          setResult(null);
+          setTurns(prev => [...prev, { user: submitted, components: data.components, trace: Array.isArray(data.trace) ? data.trace.filter((v: unknown) => typeof v === "string") : [] }]);
+          if (data.analysis) {
+            setResult(data.analysis);
+          }
           if (clearComposer) { setFiles([]); setQuestion(""); }
-          setStatus("");
+          setStatus(data.analysis ? "Analysis complete. Review the results below." : "");
           return;
         }
         setResult(data);
@@ -117,7 +119,7 @@ export default function App() {
       form.set("context", JSON.stringify(context));
       selected.forEach(file => form.append("files", file));
       return fetch(`${API}/api/investigate`, { method: "POST", body: form, signal });
-    }, selected.length ? "Reading documents and investigating your case…" : "Reviewing evidence and checking the next step…", [message, ...(reply?.values ?? []), ...selected.map(f=>f.name)].filter(Boolean).join(" · "), !reply);
+    }, selected.length ? "Reading documents and investigating your case…" : "Reviewing evidence and checking the next step…", [message, ...(reply?.values ?? []), ...selected.map(f => f.name)].filter(Boolean).join(" · "), !reply);
   }
 
   function toggleSpeech() {
@@ -144,21 +146,21 @@ export default function App() {
     <main className="app-shell">
       <header className="topbar">
         <a className="brand" href="#top"><img className="duco-logo" src="/duco.png" alt="" /><span>DuCO<span className="brand-light">·Agent</span></span></a>
-        <div className="topbar-right"><button className="theme-control" aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"} onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>{theme === "dark" ? <Sun/> : <Moon/>}</button><span className="private-pill" aria-label="Active planner"><ShieldCheck size={14} />{planner || (result ? (result.mode === "live_openai" ? "Live OpenAI" : "Deterministic planner") : "Planner ready")}</span></div>
+        <div className="topbar-right"><button className="theme-control" aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"} onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>{theme === "dark" ? <Sun /> : <Moon />}</button><span className="private-pill" aria-label="Active planner"><ShieldCheck size={14} />{planner || (result ? (result.mode === "live_openai" ? "Live OpenAI" : "Deterministic planner") : "Planner ready")}</span></div>
       </header>
       <section className="intake" id="top">
         <h1>Coverage review</h1>
         <p>Start with a bill, a coverage question, or a document. You can add evidence as the investigation progresses.</p>
         {(turns.length > 0 || outgoing) && <section className="case-thread" aria-label="Case conversation">
-          {turns.map((turn,index)=><article className="case-turn" key={index}>
+          {turns.map((turn, index) => <article className="case-turn" key={index}>
             <div className="case-user">{turn.user}</div><span className="case-speaker">DuCO Agent</span>
-            <Cards items={turn.components} turn={index} disabled={busy || index !== turns.length-1} onAnswer={runUploads}/>
-            {!!turn.trace.length && <details><summary>Tools used</summary><ol>{turn.trace.map((item,i)=><li key={i}>{item}</li>)}</ol></details>}
+            <Cards items={turn.components} turn={index} disabled={busy || index !== turns.length - 1} onAnswer={runUploads} />
+            {!!turn.trace.length && <details><summary>Tools used</summary><ol>{turn.trace.map((item, i) => <li key={i}>{item}</li>)}</ol></details>}
           </article>)}
-          {outgoing && <article className="case-turn" aria-busy="true"><div className="case-user">{outgoing}</div><div className="case-thinking"><LoaderCircle size={16}/>{status}</div></article>}
+          {outgoing && <article className="case-turn" aria-busy="true"><div className="case-user">{outgoing}</div><div className="case-thinking"><LoaderCircle size={16} />{status}</div></article>}
         </section>}
         <div className="composer" ref={composer} onKeyDown={e => { if (e.key === "Escape") { setOpen(false); composer.current?.querySelector("button")?.focus(); } }}>
-          <button className="add" disabled={busy} aria-label="Add case input" aria-expanded={open} onClick={() => setOpen(!open)}><Plus/></button>
+          <button className="add" disabled={busy} aria-label="Add case input" aria-expanded={open} onClick={() => setOpen(!open)}><Plus /></button>
           {open && <div className="attachment-options" aria-label="Input options">
             {choices.map(([label, accept]) => <button key={label} onClick={() => {
               if (picker.current) { picker.current.accept = accept; picker.current.click(); }
@@ -170,12 +172,12 @@ export default function App() {
             const added = Array.from(e.target.files ?? []);
             setFiles(prev => [...prev, ...added]);
             e.target.value = "";
-          }}/>
-          <textarea readOnly={busy} aria-label="Coverage question" rows={2} placeholder="Ask about a bill or paste your voice transcript…" value={question} onChange={e => setQuestion(e.target.value)}/>
-          <button className="send" aria-label={busy ? "Stop request" : "Analyze selected files"} title={busy ? "Stop request" : "Send for analysis"} onClick={busy ? stop : () => runUploads()}>{busy ? <Square size={18} fill="currentColor"/> : <Send size={19}/>}</button>
+          }} />
+          <textarea readOnly={busy} aria-label="Coverage question" rows={2} placeholder="Ask about a bill or paste your voice transcript…" value={question} onChange={e => setQuestion(e.target.value)} />
+          <button className="send" aria-label={busy ? "Stop request" : "Analyze selected files"} title={busy ? "Stop request" : "Send for analysis"} onClick={busy ? stop : () => runUploads()}>{busy ? <Square size={18} fill="currentColor" /> : <Send size={19} />}</button>
         </div>
-        <div role="status" className="request-status">{busy && !outgoing && <LoaderCircle size={17} aria-hidden="true"/>}{outgoing ? "" : status}</div>
-        <div className="file-chips">{files.map((file,key) => <button key={key} disabled={busy} aria-label={`Remove ${file.name}`} onClick={() => setFiles(prev => prev.filter((_, i) => i !== key))}>{file.name} ×</button>)}</div>
+        <div role="status" className="request-status">{busy && !outgoing && <LoaderCircle size={17} aria-hidden="true" />}{outgoing ? "" : status}</div>
+        <div className="file-chips">{files.map((file, key) => <button key={key} disabled={busy} aria-label={`Remove ${file.name}`} onClick={() => setFiles(prev => prev.filter((_, i) => i !== key))}>{file.name} ×</button>)}</div>
         {error && <div role="alert" className="error-box">{error}</div>}
       </section>
 
@@ -189,18 +191,18 @@ export default function App() {
         </ol>
       </details>
 
-      <section className="workbench panel">
+      {/*<section className="workbench panel">
         <div className="panel-title-row"><div><span className="eyebrow">SAMPLE SCENARIO</span><h2>Try the household example</h2></div><span className="offline-label"><span className="status-dot" /> Offline demo available</span></div>
         <div className="controls-grid">
           <label>Deductible model<select value={mode} onChange={(event) => setMode(event.target.value)}><option value="individual">Individual deductibles</option><option value="family">Family deductible</option></select></label>
           <label>Claim order<select value={order} onChange={(event) => setOrder(event.target.value)}><option value="chronological">Chronological · PT first</option><option value="surgery-first">Surgery first</option></select></label>
-          <label>Mock payer response<select value={scenario} onChange={(event) => setScenario(event.target.value)}><option value="standard">Standard authorization</option><option value="additional-info">Request additional information</option></select></label>
+          <label>Mock payer response<select value={scenario} onChange={(event) => setScenario(event.target.value)}><option value="standard">Standard authorization</option><option value="additional-info">Request additional information</option><option value="denial">Simulated payer denial</option></select></label>
         </div>
         <div className="assumption-inline"><CircleAlert size={16} /><span>Plan assumptions: A ₹20,000 deductible · 20% coinsurance · ₹1,00,000 cap; B ₹10,000 · 10% · ₹75,000. Zero prior accumulators, in-network, billed equals allowed.</span></div>
         {mode === "family" && <p className="family-note">Family mode shares each plan's deductible and out-of-pocket accumulator across both spouses. Claim order changes rollover: if surgery runs first, Plan B's ₹10,000 deductible is used before Priya's PT claim. See each claim's before/after accumulator trace.</p>}
         <div className="run-actions"><button className="primary-button" onClick={runDemo} disabled={busy}>{busy ? <span className="spinner" /> : <Sparkles size={17} />}{busy ? "Working through the case…" : "Run sample case"}<ArrowDown size={16} /></button></div>
 
-      </section>
+      </section>*/}
 
       {result && <>
         <section className="results-heading"><div><span className="eyebrow">ASSESSMENT RESULTS</span><h2>Your coverage at a glance</h2><p className="result-mode">{result.mode === "live_openai" ? "Live tool-using agent" : "Offline deterministic demo"} · {result.deductible_mode} deductibles · {result.claim_order.replace("-", " ")}</p>{result.status === "needs_user_input" && <p className="result-mode needs-input">Additional information or clearer source details are needed before submission.</p>}</div><div className="out-of-pocket"><small>ESTIMATED PATIENT SHARE</small><strong>{inr(result.cob_summary.patient_total)}</strong><span>under displayed mock assumptions</span></div></section>
@@ -212,7 +214,21 @@ export default function App() {
         </section>
 
         <section className="section-block split-section"><article className="panel detail-panel"><div className="section-heading"><div><span className="eyebrow">INTAKE & VERIFICATION</span><h2>What the files said</h2></div><FileText size={20} /></div><div className="source-list">{Object.entries(result.extraction.sources).map(([name, source]) => <div className="source-row" key={name}><div><strong>{name === "invoice" ? "PT invoice image" : name === "mri" ? "MRI report PDF" : "Surgeon estimate image"}</strong><small>{source.method}</small></div><span className={source.confidence >= .8 ? "confidence good" : "confidence warn"}>{Math.round(source.confidence * 100)}% confidence</span></div>)}</div><div className="finding-box"><strong>Extracted details</strong><p>{result.extraction.diagnoses.join(" · ") || "No diagnosis text recovered."}</p><p>PT codes suggested: {result.extraction.pt_codes.join(", ") || "not found"}. PT amount: {inr(result.extraction.invoice_total ?? 0)} combined; no per-code split or CPT 97110 units stated.</p><p>Laterality: {result.extraction.laterality}. Candidate ICD-10 families S83.5- and S83.2- require surgeon confirmation.</p></div>{result.extraction.issues.length > 0 && <div className="warning-list">{result.extraction.issues.map((item) => <p key={item}><CircleAlert size={14} />{item}</p>)}</div>}</article>
-          <article className="panel detail-panel"><div className="section-heading"><div><span className="eyebrow">COORDINATION RULE</span><h2>Who pays first?</h2></div><ShieldCheck size={20} /></div><div className="order-list"><div className="order-row"><span className="order-number">01</span><div><strong>Aarav · surgery</strong><small>Employee coverage through Plan B</small></div><span className="order-tag">B → A</span></div><div className="order-row"><span className="order-number">02</span><div><strong>Priya · therapy</strong><small>Employee coverage through Plan A</small></div><span className="order-tag">A → B</span></div></div><div className="accum-heading"><strong>Deductible accumulator trail</strong><small>Before → after each adjudication</small></div><div className="accum-list">{result.accumulator_trace.map((item, index) => <div className="accum-row" key={`${String(item.claim_id)}-${index}`}><span>{index + 1}</span><div><strong>{String(item.claim_id)}</strong><small>Plan {String((item.primary as { plan?: string })?.plan)} primary · {String((item.secondary as { plan?: string })?.plan)} secondary</small></div><span className="accum-mode">{String(item.mode)}</span></div>)}</div></article></section>
+          <article className="panel detail-panel"><div className="section-heading"><div><span className="eyebrow">COORDINATION RULE</span><h2>Who pays first?</h2></div><ShieldCheck size={20} /></div><div className="order-list"><div className="order-row"><span className="order-number">01</span><div><strong>Aarav · surgery</strong><small>Employee coverage through Plan B</small></div><span className="order-tag">B → A</span></div><div className="order-row"><span className="order-number">02</span><div><strong>Priya · therapy</strong><small>Employee coverage through Plan A</small></div><span className="order-tag">A → B</span></div></div><div className="accum-heading"><strong>Deductible accumulator trail</strong><small>Before → after each adjudication</small></div><div className="accum-list">{result.accumulator_trace.map((item, index) => {
+            const primary = item.primary as { plan?: string; before?: { deductible_used?: string; oop_used?: string }; after?: { deductible_used?: string; oop_used?: string } } | undefined;
+            const secondary = item.secondary as { plan?: string; before?: { deductible_used?: string; oop_used?: string }; after?: { deductible_used?: string; oop_used?: string } } | undefined;
+            return (
+              <div className="accum-row" key={`${String(item.claim_id)}-${index}`}>
+                <span>{index + 1}</span>
+                <div>
+                  <strong>{String(item.claim_id)}</strong>
+                  <small>Plan {String(primary?.plan)} (primary): Ded {inr(primary?.before?.deductible_used ?? "0")} → {inr(primary?.after?.deductible_used ?? "0")} · OOP {inr(primary?.before?.oop_used ?? "0")} → {inr(primary?.after?.oop_used ?? "0")}</small>
+                  <small>Plan {String(secondary?.plan)} (secondary): Ded {inr(secondary?.before?.deductible_used ?? "0")} → {inr(secondary?.after?.deductible_used ?? "0")} · OOP {inr(secondary?.before?.oop_used ?? "0")} → {inr(secondary?.after?.oop_used ?? "0")}</small>
+                </div>
+                <span className="accum-mode">{String(item.mode)}</span>
+              </div>
+            );
+          })}</div></article></section>
 
         <section className="section-block"><div className="section-heading"><div><span className="eyebrow">AGENT TRACE</span><h2>How the agent got there</h2></div><span className="trace-count">{result.agent_trace.length} events</span></div><div className="trace-panel">{result.agent_trace.map((event) => <div className={`trace-row trace-${event.kind}`} key={event.index}><span className="trace-index">{String(event.index).padStart(2, "0")}</span><span className="trace-state">{event.from_state ? `${event.from_state} → ${event.to_state}` : event.state}</span><span className="trace-message">{event.detail}{event.tool && <small>Tool · {event.tool}</small>}{event.repair_attempt && <small>Repair attempt {event.repair_attempt}</small>}</span><span className="trace-kind">{event.kind.replace("_", " ")}</span></div>)}</div></section>
 

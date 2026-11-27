@@ -7,7 +7,7 @@ export default function CostFlow({ claim }: { claim: PaymentBreakdown }) {
     { label: "Secondary", value: claim.secondary_payment, tint: "#41ad92" },
     { label: "Patient", value: claim.patient_share, tint: "#f0a84a" },
   ];
-  const scale = (value: string) => Math.max(Number(value) ? 4 : 0, safePercent(value, claim.allowed) * 4.5);
+  const scale = (value: string) => Math.max(Number(value) ? 4 : 0, safePercent(value, claim.allowed) * 2.8);
   let y = 76;
   return (
     <div className="flow-wrap" aria-label={`Cost flow for ${claim.description}`}>
