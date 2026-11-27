@@ -1,136 +1,139 @@
-# DuCO-Agent
+# DuCO-Agent — Agentic Multimodal Coordination-of-Benefits System
 
-## Interactive claim investigation
+**DuCO-Agent** is an agentic, multimodal AI system that ingests clinical and billing documents (PDF radiology reports, scanned invoices, surgical cost estimates, and natural-language patient queries), coordinates with simulated insurer APIs, reasons through dual-employer Coordination of Benefits (COB) rules, minimizes household out-of-pocket costs, and generates actionable financial breakdowns, draft pre-authorization letters, interactive CostFlow visuals, and plain-language audio briefings.
 
-The main composer uses a local Ollama model. Install Ollama for Windows, then run
-`ollama pull qwen3:0.6b`. Start the Ollama app (or `ollama serve` if it is stopped).
-The default laptop profile uses two inference threads, a 4,096-token context and a
-15-second idle unload. Use synthetic cases to check tool selection and factual accuracy.
-To use another installed model with structured output support, set
-`$env:OLLAMA_MODEL = "your-model-name"` in the PowerShell window that starts the backend.
-The backend contacts Ollama on loopback port 11434. The offline household example
-remains available without a model. The provider settings for the older intake
-endpoint do not select the model for this composer.
+> **Assessment Notice**: Insurer APIs, coverage terms, and simulated decisions are illustrative mock models for technical evaluation. Draft pre-authorization letters require treating clinician review and signature before submission.
 
-Start with a question or attach PDFs, images, or text together. Reply to a card,
-upload a requested document, or type a correction. The tab retains history,
-document text, duplicate fingerprints and tool results in memory until refreshed.
-Financial rows are produced by backend tools using integer paise. The model interprets
-evidence and supplies tool arguments. Check those arguments and the estimate against
-the actual policy before relying on a result.
+---
 
-`POST /api/investigate` takes multipart `user_query`, `files`, prior `context`,
-and optional JSON `interaction`. It returns validated components, tool trace and
-the next context. The model may read document excerpts, reconcile actual payments,
-estimate one policy or coordinate two evidenced policies. The frontend owns the
-layout, Markdown rendering and draft report download. A provider or validation
-failure preserves the last successful turn for retry.
+## Key Capabilities
 
+1. **Multimodal Document Extraction & OCR Repair**:
+   - **Image Scans (`.png`, `.jpg`, `.jpeg`)**: Processed 100% locally via **RapidOCR (ONNX Runtime)** with OpenCV deskewing, SIMD `cv2.medianBlur` denoising, contrast normalization, and targeted band slicing.
+   - **PDF Reports (`.pdf`)**: Parsed via **PyMuPDF (`pymupdf`)** to extract diagnoses, anatomical laterality, and clinical findings.
+   - **Self-Healing OCR**: Automatically detects low-confidence or unreconciled line items and triggers a high-contrast alternate OCR pass, plus handles comma/period thousands transposition (e.g., `350.000` → `350,000.00`).
+2. **9-State Agentic Orchestration & Reflection Loops**:
+   - Enforced finite-state machine (`INTAKE` → `EXTRACT` → `VERIFY` → `CODE_LOOKUP` → `ORDER_PAYERS` → `AUTH_CHECK` → `ADJUDICATE` → `VALIDATE` → `GENERATE`) with bounded reflection/repair loops and a `WAITING_FOR_USER` fallback when evidence remains incomplete.
+   - Optional **OpenAI Responses API** or **local Ollama** planner loop operating strictly on pseudonymized structured facts (zero PII/PHI leaves the local machine).
+3. **Decimal-Precision COB Engine (`Decimal` + `ROUND_HALF_UP`)**:
+   - Employee-first primary/secondary payer determination across dual employer plans.
+   - Tracks **individual vs. family deductibles**, **coinsurance**, **annual out-of-pocket (OOP) caps**, **secondary benefit caps** (`min(primary_member_share, secondary_normal_benefit)`), and **claim-order effects** (`chronological` vs. `surgery-first`), with full before/after accumulator trails.
+   - Enforces mathematical invariants (`primary + secondary + patient == allowed`, non-negative payouts, monotonic accumulators).
+4. **Stateful Mock Insurer APIs**:
+   - Simulates `standard`, `additional-info` (`additional_info_needed` triggering agent verification), and `denial` scenarios across Plan A and Plan B.
+5. **Contextual Conversational Follow-Up & What-If Analysis**:
+   - Retains extracted claims, ledger results, and document inventory across turns.
+   - Answers follow-up questions (*"What would be my out-of-pocket expense in the end?"*, *"What if we use family deductibles?"*, *"Which plan pays first?"*) directly from verified case results or via local Ollama.
+6. **Multimodal Outputs & Aesthetics**:
+   - **Interactive CostFlow SVG**: Proportional visual breakdown of primary, secondary, and patient shares.
+   - **Pre-Authorization Letters**: Downloadable Base64 PDF drafts addressed to both insurers with CPT codes, diagnoses, and clinician confirmation blocks.
+   - **Plain-Language Audio Briefing**: Indian English (`en-IN`) speech synthesis explaining the exact household savings.
 
+---
 
-DuCO-Agent is a local assessment demo for coordinating two mock employer health plans. It extracts a fictional PT invoice, MRI report, surgeon estimate, and user request; queries simulated insurer services; calculates coordinated benefits; and drafts prior-authorization letters.
+## System Architecture
 
-> **Assessment demo only.** The insurer responses, coverage rules, and amounts are fictional assumptions. They are not a coverage guarantee, medical opinion, coding determination, or substitute for the actual plan documents and insurer decisions. Letters are drafts for the treating provider to review and sign.
+```mermaid
+flowchart TD
+    UI["React + TypeScript UI<br/>(Multimodal Chat + CostFlow Dashboard)"] -->|"Multipart FormData<br/>(Files + Query + Context)"| API["FastAPI Backend<br/>(/api/investigate, /api/analyze)"]
 
-## What the demo shows
+    subgraph LocalMultimodal["Local Multimodal Pipeline (Zero PHI Leaves Host)"]
+        OCR["RapidOCR + OpenCV<br/>(Deskew, SIMD Blur, Band Slicing)"]
+        PDF["PyMuPDF Parser<br/>(MRI & Clinical Text)"]
+        PARSER["Fact Parser & CPT Mapper<br/>(97161, 97110, 29888, 29881)"]
+    end
 
-- A visible agent state machine, tool calls, validation, repair attempts, and a deliberate `additional_info_needed` insurer response.
-- Local PDF/image extraction, amount reconciliation, confidence and missing-information flags.
-- Configurable individual or family deductible accumulators and claim order. The default is individual deductibles, zero prior accumulators, and in-network allowed charges equal to billed charges.
-- A payment breakdown and Sankey-style flow for each claim, insurer-specific draft letters, and a browser-read patient summary.
-- Offline deterministic replay. A live OpenAI Responses API tool loop is optional.
+    API --> OCR
+    API --> PDF
+    OCR --> PARSER
+    PDF --> PARSER
 
-The **Run sample case** action uses the known text that generated the synthetic sample files, so its result is deterministic and fast. Uploading files runs the actual local PDF/image extraction path, including OCR preprocessing and confidence checks.
+    PARSER --> AGENT["9-State Agent Orchestrator<br/>(Reflection, Repair, Invariant Checks)"]
+    AGENT <-->|"Eligibility & Prior Auth<br/>(standard / additional-info / denial)"| INS["Mock Insurer APIs<br/>(Plan A & Plan B)"]
+    AGENT <-->|"Pseudonymized Tool Loop<br/>(Optional)"| LLM["Local Ollama / OpenAI"]
+    AGENT --> COB["Decimal COB Engine<br/>(Deductibles, OOP Caps, Accumulators)"]
 
-## Mock coverage assumptions
+    COB --> OUT["Outputs: CostFlow SVG, Pre-Auth PDFs,<br/>Accumulator Trail, Audio Script & Follow-Up Chat"]
+    OUT --> UI
+```
 
-| Plan | Deductible | Coinsurance | Individual OOP cap |
-|---|---:|---:|---:|
-| Plan A / Insurer1 | ₹20,000 | 20% | ₹1,00,000 |
-| Plan B / Insurer2 | ₹10,000 | 10% | ₹75,000 |
+---
 
-Each plan independently applies its remaining deductible, coinsurance, and OOP cap to the allowed charge. The policyholder's employee plan is primary; the spouse's dependent coverage is secondary. The secondary benefit is limited to the primary member share and the secondary plan's normal benefit. Accumulators are separate by plan and are advanced by that plan's normal adjudication. In family mode the two members share a plan accumulator. Claims are processed by service date where known; the scenario defaults to Priya's completed PT before Aarav's upcoming surgery. The UI lets you change deductible mode and claim order.
+## Agentic Control Flow (9-State Machine)
 
-The family-deductible option is an explicit alternate assumption, not a fact from the scenario. In that mode both spouses share each plan's deductible and OOP accumulator, and the selected claim order advances the same ledger. With surgery first, Plan B's ₹10,000 deductible is consumed before Priya's PT claim; Plan B then has a larger normal PT benefit and can cover Priya's remaining ₹22,000 member share, producing ₹0 modeled PT OOP. With PT first, Plan B's deductible is still unmet for PT and the default scenario's ₹4,000 PT share remains. The trace exposes the accumulator before and after every claim.
+```mermaid
+flowchart LR
+    INTAKE --> EXTRACT
+    EXTRACT --> VERIFY
+    VERIFY -->|"Incomplete / Low Confidence<br/>(Bounded Repair)"| EXTRACT
+    VERIFY -->|"Unresolvable"| WAIT["WAITING_FOR_USER"]
+    VERIFY -->|"Reconciled"| CODE_LOOKUP
+    CODE_LOOKUP --> ORDER_PAYERS
+    ORDER_PAYERS --> AUTH_CHECK
+    AUTH_CHECK -->|"additional_info_needed"| VERIFY
+    AUTH_CHECK --> ADJUDICATE
+    ADJUDICATE --> VALIDATE
+    VALIDATE -->|"Invariant Failure"| ADJUDICATE
+    VALIDATE -->|"All Sums Reconcile"| GENERATE
+```
 
-The sample figures under the default individual mode are:
+---
 
-- Aarav's ₹4,50,000 surgery: Plan B pays ₹3,96,000, Plan A pays ₹54,000, and the patient share is ₹0.
-- Priya's ₹30,000 PT invoice: Plan A pays ₹8,000, Plan B pays ₹18,000, and the patient share is ₹4,000.
+## Mock Coverage Terms (Default Configuration)
 
-The PT bill supplies only a combined ₹30,000 amount. CPT 97161 and CPT 97110 are suggested from the service descriptions, but there is no per-code charge allocation or 97110 timed-unit count; the demo does not invent either. ICD-10 families S83.5- (ACL) and S83.2- (meniscus) are suggestions for surgeon confirmation only. The estimate's CPT 29881 alongside 29888 may need bundling/edit review. The mock intentionally equates billed and allowed amounts and does not model network rates, exclusions, modifiers, or coding edits.
+| Plan | Policyholder Role | Deductible | Coinsurance | Annual OOP Cap |
+|---|---|---:|---:|---:|
+| **Plan A (Insurer 1)** | Spouse A Primary / Spouse B Dependent | ₹20,000 | 20% | ₹1,00,000 |
+| **Plan B (Insurer 2)** | Spouse B Primary / Spouse A Dependent | ₹10,000 | 10% | ₹75,000 |
 
-## Run locally on Windows
+---
 
-Requirements: Python 3.12+, Node.js 22+, and npm. OCR runs locally with RapidOCR; Tesseract is an optional local fallback. No API key is needed for the demo or tests.
+## Run Locally on Windows
 
-### Backend
+**Requirements**: Python 3.12+, Node.js 22+, and npm. OCR runs locally with RapidOCR; no external API keys are required.
 
+### 1. Backend
 ```powershell
 cd backend
-py -3.12 -m venv .venv
-.venv\Scripts\Activate.ps1
+py -3.12 -m venv venv
+.\venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
-Copy-Item .env.example .env
 uvicorn app.main:app --reload --port 8000
 ```
 
-Install Tesseract separately only if you want the fallback OCR engine, then set `TESSERACT_CMD` in `.env` if it is not on `PATH`.
+*(Optional)* To use a local Ollama model for conversational follow-up reasoning, install Ollama, run `ollama pull qwen3:0.6b`, and start `ollama serve`. You may optionally create a local `backend/.env` file (gitignored) with `OLLAMA_MODEL=qwen3:0.6b` or `OPENAI_API_KEY=...`.
 
-### Frontend
-
-In a second terminal:
-
+### 2. Frontend
 ```powershell
 cd frontend
 npm.cmd install
 npm.cmd run dev
 ```
 
-Open the local URL printed by Vite. The FastAPI API and interactive docs are at `http://localhost:8000` and `http://localhost:8000/docs`.
+Open the local URL printed by Vite (typically `http://localhost:5173`). Interactive API docs are available at `http://localhost:8000/docs`.
 
-### Optional live model
+---
 
-Set `OPENAI_API_KEY` in `backend/.env`. `OPENAI_MODEL` defaults to `gpt-6.2-sol` and can be changed. Only pseudonymized structured facts are sent to the model: uploaded documents, raw OCR text, names, and member/policy IDs remain local. With no key, the UI labels the run as **Offline deterministic demo**.
+## API Endpoints
 
-## API
+- `GET /api/health` — Backend liveness check.
+- `POST /api/investigate` — Stateful multimodal chat & document investigation endpoint (returns assistant cards, agent trace, updated context, and full dashboard `analysis` payload).
+- `POST /api/analyze/demo?scenario=standard&deductible_mode=individual&claim_order=chronological` — Deterministic replay of the sample scenario (`standard`, `additional-info`, or `denial`).
+- `POST /api/analyze` — Single-turn / multi-turn intake investigation endpoint.
+- `POST /api/mock/{plan}/eligibility`, `/authorization`, `/claims` — Stateful simulated insurer endpoints.
 
-- `GET /api/health`
-- `POST /api/analyze/demo?scenario=standard&deductible_mode=individual&claim_order=chronological`
-- `POST /api/analyze` accepts multipart turns with optional `user_query`, repeated `files` (PNG, JPEG, PDF or TXT) and JSON `context` from the preceding turn. Send at least one question, answer or file. A `clarify` response asks for a missing fact; a `resolved` response contains the single-claim result. Context lives in browser memory. The deterministic intake supports payer order, standard cost sharing and authorization drafts. Clear role labels such as `Employee plan: …` and `Dependent plan: …` may also be provided in a document.
-- `POST /api/analyze/legacy` retains the original named-file sample upload interface.
-- `POST /api/mock/{plan}/eligibility`, `/authorization`, and `/claims` (simulated stateful insurer operations)
+---
 
-The demo can be run with `scenario=additional-info` to see an insurer request missing conservative-treatment details and the agent route back through verification. Missing clinical fields are left as explicit placeholders.
+## Running Tests
 
-## Tests
-
+### Backend Tests (`pytest`)
 ```powershell
-cd backend
-python -m pytest
+$env:PYTHONPATH="backend"
+.\backend\venv\Scripts\python.exe -m pytest backend/tests/
 ```
 
+### Frontend Tests (`vitest`)
 ```powershell
 cd frontend
 npm.cmd test -- --run
 ```
-
-## Repository workflow
-
-Keep the GitHub repository private. Develop on `feature/intake-agent`, `feature/cob-logic`, and `feature/multi-modal-outputs`; use Conventional Commit messages and PRs into `main`. Do not commit or push directly to `main`. Configure `main` to require PRs and CI checks when the GitHub plan permits it. If branch protection is unavailable, feature-branch-only pushes remain mandatory. Merge PRs with merge commits or rebase; do not squash. Never deploy this assessment demo without explicit approval.
-
-
-### Live planning across claims
-
-In `backend/.env`, set `LLM_PROVIDER=groq`, `GROQ_MODEL=openai/gpt-oss-120b`, and your local `GROQ_API_KEY`. Restart FastAPI. Alternatively select `openai` with `OPENAI_MODEL` and `OPENAI_API_KEY`, or `offline`. The upload conversation uses local tools for calculations and letter contents. Provider calls receive claim tokens, intent categories, missing field names and completed tool names. Only successful tool selections receive a live planner label. Failed calls fall back for that turn and display a notice.
-
-Try pasting this single message:
-
-    Claim: Surgery
-    Which plan pays first?
-    Primary: Maple Mutual
-    Claim: Therapy
-    What will I owe?
-    Allowed amount: 8000
-
-Answer the follow-up for the selected claim, switch between claims using **Current claim**, or add another one. Attach documents with one selected claim. Claim facts stay in browser memory until refresh. Each estimate uses the remaining balances confirmed for that claim; the conversation does not automatically roll balances between claims. The existing Run sample case button still follows its separate assessment workflow.
