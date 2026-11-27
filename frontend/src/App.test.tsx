@@ -77,6 +77,9 @@ describe("assessment results UI", () => {
   });
 
   it("submits case documents from one picker with a typed question", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({
+      components:[{type:"text",title:"Evidence received",content:"Reviewing the three files."}],context:{history:[],documents:[]}
+    })));
     const { container } = render(<App />);
     const picker = container.querySelector('input[type="file"]')!;
     for (const [choice, filename] of [["Image", "bill.png"], ["PDF document", "report.pdf"], ["Image", "quote.jpg"]]) {
@@ -87,53 +90,29 @@ describe("assessment results UI", () => {
     }
     fireEvent.change(screen.getByRole("textbox", { name: "Coverage question" }), { target: { value: "Who pays first?" } });
     fireEvent.click(screen.getByRole("button", { name: "Analyze selected files" }));
-    await screen.findByText("Your coverage at a glance");
+    await screen.findByText("Evidence received");
     const body = vi.mocked(fetch).mock.calls[0][1]?.body as FormData;
     expect(body.get("user_query")).toBe("Who pays first?");
     expect((body.getAll("files")[1] as File).name).toBe("report.pdf");
   });
 
-  it("starts with text only and submits the next answer with the prior case context", async () => {
-    const context = { pending: "primary", goals: ["order"], facts: {} };
-    vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({
-      status: "clarify", message: "Which plan covers you as an employee?", context
-    }))).mockResolvedValueOnce(new Response(JSON.stringify({
-      status: "clarify", message: "Which is your dependent plan?", context: { ...context, pending: "secondary" }
-    })));
-    render(<App />);
-    const input = screen.getByRole("textbox", { name: "Coverage question" });
-    const send = screen.getByRole("button", { name: "Analyze selected files" });
-    fireEvent.change(input, { target: { value: "Who pays first?" } });
-    fireEvent.click(send);
-    await screen.findByText("Which plan covers you as an employee?");
-    expect(screen.queryByText("Your coverage at a glance")).toBeNull();
-    fireEvent.change(input, { target: { value: "Maple" } });
-    fireEvent.click(send);
-    await screen.findByText("Which is your dependent plan?");
-    const body = vi.mocked(fetch).mock.calls[1][1]?.body as FormData;
+  it("retains the question and sends the structured selection with case history", async () => {
+    const context = {history:[{user:{message:"Dental visit"}}], documents:[]};
+    const components = [
+      {type:"text",title:"Dental visit",content:"| Plan | Payment |\n|---|---|\n| Maple | Pending |"},
+      {type:"multiple_choice",title:"Which plans paid?",options:["Maple","Elm"],allow_custom:true}];
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({components,context,planner:"Local Ollama"})))
+      .mockResolvedValueOnce(new Response(JSON.stringify({components:[{type:"unrecognized"}],context})));
+    render(<App/>);
+    fireEvent.change(screen.getByLabelText("Coverage question"),{target:{value:"My dental visit"}});
+    fireEvent.click(screen.getByLabelText("Analyze selected files"));
+    await screen.findByRole("table");
+    fireEvent.click(screen.getByLabelText("Maple"));
+    fireEvent.click(screen.getByText("Submit answer"));
+    await screen.findByText(/could not be displayed/);
+    const body=vi.mocked(fetch).mock.calls[1][1]?.body as FormData;
+    expect(JSON.parse(String(body.get("interaction"))).values).toEqual(["Maple"]);
     expect(JSON.parse(String(body.get("context")))).toEqual(context);
-    expect(body.getAll("files")).toHaveLength(0);
-  });
-
-  it("sends the selected claim on follow-up and shows which planner made the decision", async () => {
-    const context = {active: "Dental", claims: {Dental: {}, Therapy: {}}};
-    vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({
-      status: "clarify", context, message: "Which plan covers the dental claim?",
-      planner: "Live Groq", trace: [{claim: "C1", planner: "Live Groq", tool: "ask_primary"}]
-    })));
-    render(<App />);
-    const input = screen.getByRole("textbox", {name: "Coverage question"});
-    const send = screen.getByRole("button", {name: "Analyze selected files"});
-    fireEvent.change(input, {target: {value: "Who pays first?"}});
-    fireEvent.click(send);
-    await screen.findByText("Live Groq");
-    expect(screen.getByText(/C1 · Live Groq · ask_primary/)).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText("Current claim"), {target: {value: "Therapy"}});
-    fireEvent.change(input, {target: {value: "Plan East"}});
-    fireEvent.click(send);
-    await screen.findByText("Your coverage at a glance");
-    const body = vi.mocked(fetch).mock.calls[1][1]?.body as FormData;
-    expect(body.get("claim")).toBe("Therapy");
-    expect(JSON.parse(String(body.get("context")))).toEqual(context);
+    expect(screen.getByLabelText("Maple")).toBeDisabled();
   });
 });

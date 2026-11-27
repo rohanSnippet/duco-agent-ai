@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from decimal import Decimal, ROUND_HALF_UP
 
 
@@ -10,7 +11,12 @@ def amount(value: object) -> Decimal:
     """Parse rupee values without binary floating point."""
     if isinstance(value, Decimal):
         return value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-    text = str(value).replace(",", "").replace("₹", "").strip()
+    text = str(value).replace("₹", "").strip()
+    # Handle OCR dot vs comma thousands separator like 350.000 or 100.000
+    if re.search(r"\d+\.\d{3}$", text) or re.search(r"\d+\.\d{3}\b", text):
+        text = text.replace(".", "")
+    else:
+        text = text.replace(",", "")
     return Decimal(text).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 

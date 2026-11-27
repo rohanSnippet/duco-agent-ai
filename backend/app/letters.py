@@ -25,19 +25,21 @@ def make_letter(plan_id: str, claim: dict[str, Any], auth_status: dict[str, Any]
         "The treating surgeon must confirm medical necessity, laterality, prior conservative treatment, and the final diagnosis codes."
     )
     status = auth_status.get("status", "required_draft_ready")
+    patient_name = claim.get("member_name") or claim.get("member", "Patient").title()
+    diagnoses_str = " and ".join(claim.get("diagnoses", ["Complete ligament/tendon tear"]))
     body = f"""PRIOR AUTHORIZATION REQUEST — DRAFT FOR PROVIDER REVIEW
 
 Date: [Submission date]
 To: {recipient} — Prior Authorization Department
-Re: Aarav Sen | Member ID: [Member ID] | Policy ID: [Policy ID]
+Re: {patient_name} | Member ID: [Member ID] | Policy ID: [Policy ID]
 Other coverage: {other}; this request is submitted to {recipient} as the {role}. {other} is expected to act as the {other_role} plan under this mock scenario.
 
-Requested service: ACL reconstruction with meniscectomy
+Requested service: {claim.get('description', 'Surgical reconstruction')}
 Planned date: [Planned surgery date]    Facility: [Facility name and address]
 Surgeon: [Surgeon name, credentials, NPI]
 Estimated charges: {indian_grouping(claim['billed'])}
 
-Clinical findings: Complete tear of the anterior cruciate ligament (ACL) and medial meniscus tear, as documented in the attached MRI report. Laterality was not stated in the supplied report and must be confirmed before submission.
+Clinical findings: {diagnoses_str}, as documented in the attached MRI report. Confirm laterality before submission.
 Candidate ICD-10 families for provider confirmation only: {candidate_codes}.
 
 Requested CPT services:

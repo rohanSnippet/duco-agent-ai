@@ -1,17 +1,33 @@
 from __future__ import annotations
 
+import logging
+import sys
+import time
+import traceback
 from typing import Any
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Configure backend console logging
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    datefmt="%H:%M:%S",
+    handlers=[logging.StreamHandler(sys.stdout)],
+)
+logger = logging.getLogger("duco")
+logger.info("Initializing DuCO-Agent Backend with comprehensive terminal logging enabled.")
 
 load_dotenv()
 
 from .households import router as households_router
 from .intake import converse
+from .investigation import router as investigation_router
 from .agent import run_case
 from .engine import TERMS
 from .extraction import make_demo_files
@@ -19,21 +35,64 @@ from .insurers import InsurerPair
 
 
 class Settings(BaseSettings):
-    allowed_origin: str = "http://localhost:5173"
+    allowed_origin: str = "*"
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
 
 settings = Settings()
 app = FastAPI(title="DuCO-Agent", version="0.1.0", description="Local assessment demo with fictional insurer APIs")
 app.include_router(households_router)
+app.include_router(investigation_router)
+
+# Broad CORS for local development to prevent 'Failed to fetch' browser errors
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[settings.allowed_origin],
+    allow_origins=["*"],
     allow_credentials=False,
-    allow_methods=["GET", "POST"],
-    allow_headers=["Content-Type"],
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
-external_mock_services = {name: InsurerPair(name) for name in ("standard", "additional-info")}
+
+
+@app.middleware("http")
+async def log_requests_middleware(request: Request, call_next):
+    start_time = time.time()
+    client_ip = request.client.host if request.client else "unknown"
+    logger.info(f"--> [{request.method}] {request.url.path} from {client_ip}")
+    try:
+        response = await call_next(request)
+        elapsed = time.time() - start_time
+        logger.info(f"<-- [{request.method}] {request.url.path} status={response.status_code} in {elapsed:.2f}s")
+        return response
+    except Exception as exc:
+        elapsed = time.time() - start_time
+        logger.error(f"<-- [{request.method}] {request.url.path} UNHANDLED EXCEPTION in {elapsed:.2f}s:\n{traceback.format_exc()}")
+        return JSONResponse(
+            status_code=500,
+            content={"detail": f"Internal Server Error: {str(exc)}"},
+            headers={"Access-Control-Allow-Origin": "*"},
+        )
+
+
+@app.exception_handler(HTTPException)
+async def http_exception_handler(request: Request, exc: HTTPException):
+    logger.warning(f"HTTPException [{request.method}] {request.url.path} status={exc.status_code}: {exc.detail}")
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"detail": exc.detail},
+        headers={"Access-Control-Allow-Origin": "*"},
+    )
+
+
+@app.exception_handler(Exception)
+async def global_exception_handler(request: Request, exc: Exception):
+    logger.error(f"Global Exception on [{request.method}] {request.url.path}:\n{traceback.format_exc()}")
+    return JSONResponse(
+        status_code=500,
+        content={"detail": f"Internal Error: {str(exc)}"},
+        headers={"Access-Control-Allow-Origin": "*"},
+    )
+external_mock_services = {name: InsurerPair(name) for name in ("standard", "additional-info", "denial")}
 MAX_FILE_BYTES = 12 * 1024 * 1024
 
 
@@ -53,8 +112,8 @@ class ClaimRequest(BaseModel):
 
 
 def _validate_options(scenario: str, deductible_mode: str, claim_order: str) -> tuple[bool, str]:
-    if scenario not in ("standard", "additional-info"):
-        raise HTTPException(422, "scenario must be standard or additional-info")
+    if scenario not in ("standard", "additional-info", "denial"):
+        raise HTTPException(422, "scenario must be standard, additional-info, or denial")
     if deductible_mode not in ("individual", "family"):
         raise HTTPException(422, "deductible_mode must be individual or family")
     if claim_order not in ("chronological", "surgery-first"):
