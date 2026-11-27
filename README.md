@@ -12,6 +12,8 @@ DuCO-Agent is a local assessment demo for coordinating two mock employer health 
 - A payment breakdown and Sankey-style flow for each claim, insurer-specific draft letters, and a browser-read patient summary.
 - Offline deterministic replay. A live OpenAI Responses API tool loop is optional.
 
+The **Run sample case** action uses the known text that generated the synthetic sample files, so its result is deterministic and fast. Uploading files runs the actual local PDF/image extraction path, including OCR preprocessing and confidence checks.
+
 ## Mock coverage assumptions
 
 | Plan | Deductible | Coinsurance | Individual OOP cap |

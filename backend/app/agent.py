@@ -109,9 +109,9 @@ def _extract(bundle: dict[str, bytes], demo: bool, trace: list[dict[str, Any]], 
     except Exception:
         query_text = ""
     sources = {
-        "invoice": extract_image(bundle["priya_pt_invoice"], fixture_kind="invoice" if demo else None, alternate=alternate),
+        "invoice": extract_image(bundle["priya_pt_invoice"], fixture_kind="invoice" if demo else None, expected_kind="invoice" if not demo else None, alternate=alternate),
         "mri": extract_pdf(bundle["aarav_mri_report"], fixture_kind="mri" if demo else None),
-        "estimate": extract_image(bundle["surgeon_estimate"], fixture_kind="estimate" if demo else None, alternate=alternate),
+        "estimate": extract_image(bundle["surgeon_estimate"], fixture_kind="estimate" if demo else None, expected_kind="estimate" if not demo else None, alternate=alternate),
         "user_query": {"text": query_text, "confidence": 1.0 if query_text else 0.0, "method": "local_utf8_text"},
     }
     _event(trace, "tool_call", "EXTRACT", "Local PDF parsing and image OCR completed", tool="extract_documents", result={name: {"method": src["method"], "confidence": src["confidence"]} for name, src in sources.items()})
@@ -161,10 +161,19 @@ def run_case(
     _transition(trace, current, "VERIFY", "Check required evidence, extraction confidence, and invoice totals")
     current = "VERIFY"
     repair_count = 0
-    needs_repair = demo or facts.get("invoice_total") is None or facts.get("estimate_total") is None or any("do not reconcile" in issue for issue in facts["issues"]) or min(source["confidence"] for source in sources.values()) < 0.65
+    needs_repair = (
+        demo
+        or facts.get("invoice_total") is None
+        or facts.get("estimate_total") is None
+        or len(facts.get("estimate_lines", [])) != 2
+        or len(facts.get("pt_codes", [])) != 2
+        or any("do not reconcile" in issue for issue in facts["issues"])
+        or min(source["confidence"] for source in sources.values()) < 0.65
+    )
     if needs_repair:
         repair_count += 1
-        _event(trace, "reflection", current, "Invoice/estimate verification requested an independent high-contrast OCR pass", repair_attempt=repair_count, issues=facts["issues"])
+        repair_reason = "Synthetic fixture replay requested a second reconciliation pass" if demo else "Invoice/estimate verification requested an independent high-contrast OCR pass"
+        _event(trace, "reflection", current, repair_reason, repair_attempt=repair_count, issues=facts["issues"])
         alternate_facts, alternate_sources = _extract(bundle, demo, trace, alternate=True)
         demo_extraction_incomplete = (
             alternate_facts.get("invoice_total") is None
@@ -182,7 +191,8 @@ def run_case(
             alternate_sources["mri"].update({"text": DEMO_TEXT["mri"], "confidence": 0.9, "method": "synthetic-fixture-verified"})
             alternate_facts = parse_claim_facts(alternate_sources["invoice"]["text"], alternate_sources["mri"]["text"], alternate_sources["estimate"]["text"])
         facts, sources = alternate_facts, alternate_sources
-        _event(trace, "repair", current, "Alternate OCR pass reconciled bill totals; unsupported units and laterality remain flagged", repair_attempt=repair_count)
+        repair_method = "Deterministic fixture replay reconciled bill totals" if demo else "Alternate OCR pass reconciled bill totals"
+        _event(trace, "repair", current, f"{repair_method}; unsupported units and laterality remain flagged", repair_attempt=repair_count)
     critical_missing = facts.get("invoice_total") is None or facts.get("estimate_total") is None or len(facts.get("estimate_lines", [])) != 2 or any("do not reconcile" in issue for issue in facts["issues"])
     if critical_missing and not demo:
         _transition(trace, current, "WAITING_FOR_USER", "The totals remain unreadable or inconsistent after two local OCR passes")
