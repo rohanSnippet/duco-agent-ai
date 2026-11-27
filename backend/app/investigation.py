@@ -2,6 +2,8 @@
 import hashlib
 import json
 import os
+import re
+from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -136,21 +138,92 @@ with provider-review draft Markdown. Write Markdown, no HTML, remote media or ex
 code. Respond with one decision matching the schema. Never disclose internal reasoning."""
 
 
+class PostedPayment(Record):
+    source: Short
+    rupees: str = Field(pattern=r"^[0-9]{1,11}(\.[0-9]{1,2})?$")
+
+
+class Ledger(Record):
+    billed_rupees: str = Field(pattern=r"^[0-9]{1,11}(\.[0-9]{1,2})?$")
+    payments: list[PostedPayment]
+
+
+def supported_amounts(case):
+    """Use user evidence and document excerpts, excluding previous assistant estimates."""
+    turns = [*case["history"], case["user"]]
+    sources = [str(turn.get("message", "")) for turn in turns]
+    for turn in turns:
+        selection = turn.get("interaction") or turn.get("selection") or {}
+        sources.extend(str(value) for value in selection.get("values", []))
+    sources.extend(tool["text"] for tool in case["tools"].values() if "text" in tool)
+    return {Decimal(number.replace(",", "")) for source in sources
+            for number in re.findall(r"(?<![\w.])\d[\d,]*(?:\.\d{1,2})?(?!\w|\.\d)", source)}
+
+
+class ReconcileAndDisplay(Reconcile):
+    """The planner requested a user-visible balance in the same operation."""
+
+
 async def decide(case):
-    schema = Decision.model_json_schema()
-    system = SYSTEM + "\nResponse contract:\n" + json.dumps(schema, separators=(",", ":"))
+    model = os.getenv("OLLAMA_MODEL", "qwen3:0.6b")
+    compact = model == "qwen3:0.6b"
+
+    async def ask(client, schema, system):
+        response = await client.post("http://127.0.0.1:11434/api/chat", json={
+            "model": model, "stream": False, "format": schema,
+            **({"think": False, "keep_alive": "15s"} if compact else {}),
+            "options": {"temperature": 0, "num_ctx": 4096, "num_thread": 2, "num_predict": 768}
+            if compact else {"temperature": 0, "num_ctx": 32768},
+            "messages": [{"role": "system", "content": system},
+                         {"role": "user", "content": json.dumps(case, ensure_ascii=False)}],
+        })
+        response.raise_for_status()
+        return response.json()["message"]["content"]
+
     try:
         async with httpx.AsyncClient(timeout=100, trust_env=False) as client:
-            response = await client.post("http://127.0.0.1:11434/api/chat", json={
-                "model": os.getenv("OLLAMA_MODEL", "qwen2.5:7b"), "stream": False,
-                "format": schema, "options": {"temperature": 0, "num_ctx": 32768},
-                "messages": [{"role": "system", "content": system},
-                             {"role": "user", "content": json.dumps(case, ensure_ascii=False)}],
-            })
-            response.raise_for_status()
+            if not compact:
+                schema = Decision.model_json_schema()
+                system = SYSTEM + "\nResponse contract:\n" + json.dumps(schema, separators=(",", ":"))
+                return Decision.model_validate_json(await ask(client, schema, system)).decision
+            actions = {"respond": Answer, "read_document": Read, "read_turn": History,
+                       "coordinate": Coordinate, "estimate_single": Estimate,
+                       "mock_authorization": Authorization, "reconcile_and_display": Ledger}
+            available = list(actions)
+            calculations = {key: value for key, value in case["tools"].items() if "rows" in value}
+            if calculations:
+                available.append("show_result")
+            schema = {"type":"object","properties":{"action":{"type":"string","enum":available}},
+                      "required":["action"],"additionalProperties":False}
+            action = json.loads(await ask(client, schema, SYSTEM + """
+Select one next action. Use respond to ask about missing evidence. Use reconcile_and_display when
+the actual bill and payments are stated. Use show_result to present a completed calculation."""))["action"]
+            if action == "show_result" and calculations:
+                key = next(reversed(calculations))
+                kind = "cob_result" if calculations[key]["action"] == "coordinate" else "financial_breakdown"
+                return Answer(action="respond", components=[Result(type=kind, tool_id=key)])
+            target = actions[action]
+            schema = target.model_json_schema()
+            if action == "reconcile_and_display":
+                prompt = """Extract the actual bill and each payment from the evidence in rupees.
+Copy monetary figures without commas. Include insurer payments and patient payments.
+Each payment has source (payer label) and rupees. Do not calculate the balance.
+An amount owed, unpaid, estimated or merely claimed is not a payment."""
+            else:
+                prompt = SYSTEM + "\nWrite the " + action + " object. " + json.dumps(schema, separators=(",", ":"))
+            value = target.model_validate_json(await ask(client, schema, prompt))
+            if isinstance(value, Ledger):
+                payments = [p for p in value.payments if Decimal(p.rupees) > 0]
+                amounts = {Decimal(value.billed_rupees), *(Decimal(p.rupees) for p in payments)}
+                if not amounts.issubset(supported_amounts(case)):
+                    return Answer(action="respond", components=[Text(type="text", title="Verify the amounts",
+                        content="What did the clinic bill, and how much has the insurer or patient already paid? You can type the amounts or attach the bill and settlement statement.")])
+                return ReconcileAndDisplay(action="reconcile", bill_paise=int(Decimal(value.billed_rupees)*100),
+                                 payments=[Payment(source=p.source, amount_paise=int(Decimal(p.rupees)*100))
+                                           for p in payments])
+            return value
     except httpx.HTTPError:
         raise HTTPException(503, "Local planner unavailable. Start Ollama and install the configured model, or run the offline sample.")
-    return Decision.model_validate_json(response.json()["message"]["content"]).decision
 
 
 async def investigate(history, documents, user):
@@ -210,6 +283,10 @@ async def investigate(history, documents, user):
                 rows = [("Billed", decision.bill_paise), *((p.source, p.amount_paise) for p in decision.payments),
                         ("Balance" if paid <= decision.bill_paise else "Excess payments", abs(decision.bill_paise-paid))]
                 results[key] = money_result("reconcile", "Payment reconciliation", rows)
+                if isinstance(decision, ReconcileAndDisplay):
+                    card = Result(type="financial_breakdown", tool_id=key).model_dump()
+                    card.update(title=results[key]["title"], rows=results[key]["rows"])
+                    return [card], {"results": results, "calls": audit}, trace
             elif isinstance(decision, Estimate):
                 request = decision.request
                 if len(request.case.policies) != 1 or len(request.case.claims) != 1:

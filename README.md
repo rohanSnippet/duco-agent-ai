@@ -3,7 +3,9 @@
 ## Interactive claim investigation
 
 The main composer uses a local Ollama model. Install Ollama for Windows, then run
-`ollama pull qwen2.5:7b`. Start the Ollama app (or `ollama serve` if it is stopped).
+`ollama pull qwen3:0.6b`. Start the Ollama app (or `ollama serve` if it is stopped).
+The default laptop profile uses two inference threads, a 4,096-token context and a
+15-second idle unload. Use synthetic cases to check tool selection and factual accuracy.
 To use another installed model with structured output support, set
 `$env:OLLAMA_MODEL = "your-model-name"` in the PowerShell window that starts the backend.
 The backend contacts Ollama on loopback port 11434. The offline household example
