@@ -138,14 +138,35 @@ with provider-review draft Markdown. Write Markdown, no HTML, remote media or ex
 code. Respond with one decision matching the schema. Never disclose internal reasoning."""
 
 
+Rupees = Annotated[str, Field(pattern=r"^[0-9]{1,11}(\.[0-9]{1,2})?$")]
+
+
 class PostedPayment(Record):
     source: Short
-    rupees: str = Field(pattern=r"^[0-9]{1,11}(\.[0-9]{1,2})?$")
+    gross_payment_rupees: Rupees
+    portion_for_other_bills_rupees: Rupees
 
 
 class Ledger(Record):
-    billed_rupees: str = Field(pattern=r"^[0-9]{1,11}(\.[0-9]{1,2})?$")
+    billed_rupees: Rupees
     payments: list[PostedPayment]
+
+    def reconcile(self, evidence):
+        billed = Decimal(self.billed_rupees)
+        if billed not in evidence:
+            return None
+        payments = []
+        for entry in self.payments:
+            gross = Decimal(entry.gross_payment_rupees)
+            elsewhere = Decimal(entry.portion_for_other_bills_rupees)
+            if elsewhere > gross or any(value and value not in evidence for value in (gross, elsewhere)):
+                return None
+            if gross:
+                source = entry.source
+                if elsewhere:
+                    source = f"{source} (INR {elsewhere:,.2f} allocated elsewhere)"
+                payments.append(Payment(source=source, amount_paise=int((gross - elsewhere) * 100)))
+        return ReconcileAndDisplay(action="reconcile", bill_paise=int(billed * 100), payments=payments)
 
 
 def supported_amounts(case):
@@ -207,20 +228,20 @@ the actual bill and payments are stated. Use show_result to present a completed 
             if action == "reconcile_and_display":
                 prompt = """Extract the actual bill and each payment from the evidence in rupees.
 Copy monetary figures without commas. Include insurer payments and patient payments.
-Each payment has source (payer label) and rupees. Do not calculate the balance.
+Each entry represents one actual transfer. Enter its ORIGINAL total in gross_payment_rupees.
+If part of that transfer was for another bill, put that part in portion_for_other_bills_rupees
+on the SAME entry; otherwise enter "0". Do not create a separate transfer for a portion.
+Use the latest correction and do not calculate the balance.
 An amount owed, unpaid, estimated or merely claimed is not a payment."""
             else:
                 prompt = SYSTEM + "\nWrite the " + action + " object. " + json.dumps(schema, separators=(",", ":"))
             value = target.model_validate_json(await ask(client, schema, prompt))
             if isinstance(value, Ledger):
-                payments = [p for p in value.payments if Decimal(p.rupees) > 0]
-                amounts = {Decimal(value.billed_rupees), *(Decimal(p.rupees) for p in payments)}
-                if not amounts.issubset(supported_amounts(case)):
+                result = value.reconcile(supported_amounts(case))
+                if result is None:
                     return Answer(action="respond", components=[Text(type="text", title="Verify the amounts",
                         content="What did the clinic bill, and how much has the insurer or patient already paid? You can type the amounts or attach the bill and settlement statement.")])
-                return ReconcileAndDisplay(action="reconcile", bill_paise=int(Decimal(value.billed_rupees)*100),
-                                 payments=[Payment(source=p.source, amount_paise=int(Decimal(p.rupees)*100))
-                                           for p in payments])
+                return result
             return value
     except httpx.HTTPError:
         raise HTTPException(503, "Local planner unavailable. Start Ollama and install the configured model, or run the offline sample.")

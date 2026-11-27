@@ -1,4 +1,5 @@
 import json
+from decimal import Decimal
 
 from fastapi.testclient import TestClient
 
@@ -7,6 +8,19 @@ from app.households import sample
 from app.main import app
 
 client = TestClient(app)
+
+
+def test_payment_allocated_across_bills():
+    payment = agent.PostedPayment(source="Insurer", gross_payment_rupees="8500.50",
+                                  portion_for_other_bills_rupees="500.25")
+    ledger = agent.Ledger(billed_rupees="12000", payments=[payment])
+    evidence = {Decimal("12000"), Decimal("8500.50"), Decimal("500.25")}
+    result = ledger.reconcile(evidence)
+    assert result.payments[0].amount_paise == 800025
+    assert result.bill_paise - result.payments[0].amount_paise == 399975
+    assert ledger.reconcile(evidence - {Decimal("500.25")}) is None
+    payment.portion_for_other_bills_rupees = "12000"
+    assert ledger.reconcile(evidence) is None
 
 
 def script(monkeypatch, *decisions):
