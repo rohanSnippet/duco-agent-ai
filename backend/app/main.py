@@ -12,6 +12,7 @@ load_dotenv()
 
 from .households import router as households_router
 from .intake import converse
+from .investigation import router as investigation_router
 from .agent import run_case
 from .engine import TERMS
 from .extraction import make_demo_files
@@ -26,6 +27,7 @@ class Settings(BaseSettings):
 settings = Settings()
 app = FastAPI(title="DuCO-Agent", version="0.1.0", description="Local assessment demo with fictional insurer APIs")
 app.include_router(households_router)
+app.include_router(investigation_router)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[settings.allowed_origin],
