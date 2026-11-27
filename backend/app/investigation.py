@@ -166,7 +166,39 @@ class Ledger(Record):
                 if elsewhere:
                     source = f"{source} (INR {elsewhere:,.2f} allocated elsewhere)"
                 payments.append(Payment(source=source, amount_paise=int((gross - elsewhere) * 100)))
-        return ReconcileAndDisplay(action="reconcile", bill_paise=int(billed * 100), payments=payments)
+        return ReconcileAndDisplay(action="reconcile", bill_paise=int(billed * 100), payments=payments, ledger=self)
+
+
+class LedgerEdit(Record):
+    operation: Literal["allocate_elsewhere", "additional_payment", "replace_payment",
+                       "correct_invoice", "same_ledger"]
+    amount_rupees: Rupees
+    payer: Short
+    payment_index: int
+
+    def apply(self, previous, evidence):
+        ledger = previous.model_copy(deep=True)
+        amount = Decimal(self.amount_rupees)
+        if self.operation == "same_ledger":
+            return ledger
+        if amount not in evidence:
+            return None
+        if self.operation == "correct_invoice":
+            ledger.billed_rupees = self.amount_rupees
+        elif self.operation == "additional_payment":
+            ledger.payments.append(PostedPayment(source=self.payer, gross_payment_rupees=self.amount_rupees,
+                                                 portion_for_other_bills_rupees="0"))
+        elif 0 <= self.payment_index < len(ledger.payments):
+            payment = ledger.payments[self.payment_index]
+            if self.operation == "allocate_elsewhere":
+                payment.portion_for_other_bills_rupees = self.amount_rupees
+            else:
+                payment.gross_payment_rupees = self.amount_rupees
+            if Decimal(payment.portion_for_other_bills_rupees) > Decimal(payment.gross_payment_rupees):
+                return None
+        else:
+            return None
+        return ledger
 
 
 def supported_amounts(case):
@@ -183,20 +215,73 @@ def supported_amounts(case):
 
 class ReconcileAndDisplay(Reconcile):
     """The planner requested a user-visible balance in the same operation."""
+    ledger: Ledger
+
+
+class AdjustmentChoices(Answer):
+    edits: dict[str, LedgerEdit]
+
+
+def ledger_result(ledger):
+    amounts = {Decimal(ledger.billed_rupees)}
+    for payment in ledger.payments:
+        amounts.update((Decimal(payment.gross_payment_rupees), Decimal(payment.portion_for_other_bills_rupees)))
+    return ledger.reconcile(amounts)
+
+
+def review_adjustment(previous, case):
+    supplied = supported_amounts({"user":case["user"], "history":[], "tools":case["tools"]})
+    billed = Decimal(previous.billed_rupees)
+    message = case["user"]["message"].strip()
+    if re.fullmatch(r"(?:INR\s*|₹\s*)?[\d,.]+", message, re.I) and supplied == {billed}:
+        return ledger_result(previous)
+    # A cited gross transfer often identifies the affected payment alongside the adjustment.
+    references = {Decimal(p.gross_payment_rupees) for p in previous.payments}
+    amounts = supplied - {billed} - references or supplied
+    edits = {}
+
+    def option(label, kind, amount, payer="Patient", index=0):
+        edits[label] = LedgerEdit(operation=kind, amount_rupees=format(amount, "f"), payer=payer, payment_index=index)
+
+    if len(amounts) == 1:
+        amount = next(iter(amounts))
+        money = f"INR {amount:,.2f}"
+        for index, payment in enumerate(previous.payments):
+            gross = Decimal(payment.gross_payment_rupees)
+            if not gross:
+                continue
+            if len(previous.payments) > 1 and supplied & references and gross not in supplied:
+                continue
+            label = f"{payment.source} payment #{index+1} (INR {gross:,.2f})"
+            if amount <= gross:
+                option(f"Allocate {money} of the {label} to another bill", "allocate_elsewhere", amount, payment.source, index)
+            if amount != gross:
+                option(f"Correct the total of the {label} to {money}", "replace_payment", amount, payment.source, index)
+        for payer in ("Patient", "Insurer"):
+            option(f"Record a new {payer.lower()} payment of {money}", "additional_payment", amount, payer)
+        if amount != billed:
+            option(f"Correct the invoice total to {money}", "correct_invoice", amount)
+        option("Keep the current balance (already recorded)", "same_ledger", Decimal(0))
+    if 2 <= len(edits) <= 12:
+        card = Choice(type="single_choice", title=f"How should I update the INR {billed:,.2f} bill?",
+                      options=list(edits), allow_custom=True)
+        return AdjustmentChoices(action="respond", components=[card], edits=edits)
+    return Answer(action="respond", components=[Text(type="text", title="Check the adjustment",
+        content=f"The recorded invoice is INR {billed:,.2f}. Which payment or invoice amount should change? Give the amount of one change at a time.") ])
 
 
 async def decide(case):
     model = os.getenv("OLLAMA_MODEL", "qwen3:0.6b")
     compact = model == "qwen3:0.6b"
 
-    async def ask(client, schema, system):
+    async def ask(client, schema, system, payload=None):
         response = await client.post("http://127.0.0.1:11434/api/chat", json={
             "model": model, "stream": False, "format": schema,
             **({"think": False, "keep_alive": "15s"} if compact else {}),
             "options": {"temperature": 0, "num_ctx": 4096, "num_thread": 2, "num_predict": 768}
             if compact else {"temperature": 0, "num_ctx": 32768},
             "messages": [{"role": "system", "content": system},
-                         {"role": "user", "content": json.dumps(case, ensure_ascii=False)}],
+                         {"role": "user", "content": json.dumps(case if payload is None else payload, ensure_ascii=False)}],
         })
         response.raise_for_status()
         return response.json()["message"]["content"]
@@ -224,6 +309,8 @@ the actual bill and payments are stated. Use show_result to present a completed 
                 kind = "cob_result" if calculations[key]["action"] == "coordinate" else "financial_breakdown"
                 return Answer(action="respond", components=[Result(type=kind, tool_id=key)])
             target = actions[action]
+            if target is Ledger and case.get("prior_ledger"):
+                return review_adjustment(Ledger.model_validate(case["prior_ledger"]), case)
             schema = target.model_json_schema()
             if action == "reconcile_and_display":
                 prompt = """Extract the actual bill and each payment from the evidence in rupees.
@@ -260,12 +347,31 @@ async def investigate(history, documents, user):
                        "response_excerpt": json.dumps(previous.get("assistant", []), ensure_ascii=False)[:900]})
     case = {"history": memory, "user": user, "documents": [
         {k: v for k, v in doc.items() if k != "text"} for doc in documents], "tools": results}
+    for turn in reversed(history):
+        prior = turn.get("tools", {}).get("ledger")
+        if prior:
+            try:
+                case["prior_ledger"] = Ledger.model_validate(prior).model_dump()
+            except ValidationError:
+                raise HTTPException(422, "Invalid saved payment ledger.")
+            break
     audit = []
     failed_attempts = 0
     for step in range(8):
         key = f"tool-{step + 1}"
         try:
-            decision = await decide(case)
+            decision = None
+            selection = user.get("interaction") or {}
+            if step == 0 and history and case.get("prior_ledger") and selection.get("turn") == len(history)-1:
+                values = selection.get("values")
+                saved = history[-1].get("tools", {}).get("adjustments", {})
+                if selection.get("index") == 0 and isinstance(values, list) and len(values) == 1 and isinstance(values[0], str) and values[0] in saved:
+                    edit = LedgerEdit.model_validate(saved[values[0]])
+                    ledger = edit.apply(Ledger.model_validate(case["prior_ledger"]), {Decimal(edit.amount_rupees)})
+                    if ledger is not None:
+                        decision = ledger_result(ledger)
+            if decision is None:
+                decision = await decide(case)
             if isinstance(decision, Answer):
                 cards = []
                 for item in decision.components:
@@ -282,7 +388,10 @@ async def investigate(history, documents, user):
                             raise ValueError("Unknown document ID.")
                         card.update(title=doc["name"], content=doc["text"][:1200] or "No readable text.")
                     cards.append(card)
-                return cards, {"results": results, "calls": audit}, trace
+                metadata = {"results":results, "calls":audit}
+                if isinstance(decision, AdjustmentChoices):
+                    metadata["adjustments"] = {label:edit.model_dump() for label, edit in decision.edits.items()}
+                return cards, metadata, trace
             trace.append(decision.action)
             audit.append(decision.model_dump(mode="json"))
             if isinstance(decision, History):
@@ -307,7 +416,7 @@ async def investigate(history, documents, user):
                 if isinstance(decision, ReconcileAndDisplay):
                     card = Result(type="financial_breakdown", tool_id=key).model_dump()
                     card.update(title=results[key]["title"], rows=results[key]["rows"])
-                    return [card], {"results": results, "calls": audit}, trace
+                    return [card], {"results": results, "calls": audit, "ledger": decision.ledger.model_dump()}, trace
             elif isinstance(decision, Estimate):
                 request = decision.request
                 if len(request.case.policies) != 1 or len(request.case.claims) != 1:
@@ -326,7 +435,7 @@ async def investigate(history, documents, user):
                 if out["status"] != "done":
                     results[key] = out
                 else:
-                    rows = [(f"{c['claim_id']} · {label}", c[field]) for c in out["claims"]
+                    rows = [(f"{c['claim_id']} Â· {label}", c[field]) for c in out["claims"]
                             for label, field in [(c["primary_plan"], "primary_paid_paise"),
                                                  (c["secondary_plan"], "secondary_paid_paise"), ("Patient", "patient_share_paise")]]
                     results[key] = {**money_result("coordinate", "Illustrative coordinated benefits", rows), "audit": out}

@@ -23,6 +23,20 @@ def test_payment_allocated_across_bills():
     assert ledger.reconcile(evidence) is None
 
 
+def test_consecutive_edits_preserve_invoice_and_reallocation():
+    original = agent.Ledger(billed_rupees="12000", payments=[
+        agent.PostedPayment(source="Insurer", gross_payment_rupees="8500", portion_for_other_bills_rupees="0")])
+    adjustment = agent.LedgerEdit(operation="allocate_elsewhere", amount_rupees="500", payer="Insurer", payment_index=0)
+    adjusted = adjustment.apply(original, {Decimal("500"), Decimal("8500")})
+    added = agent.LedgerEdit(operation="additional_payment", amount_rupees="500", payer="Patient", payment_index=0)
+    updated = added.apply(adjusted, {Decimal("500")})
+    result = updated.reconcile({Decimal("12000"), Decimal("8500"), Decimal("500")})
+    assert result.bill_paise == 1200000
+    assert [payment.amount_paise for payment in result.payments] == [800000, 50000]
+    assert original.payments[0].portion_for_other_bills_rupees == "0"
+    assert added.apply(adjusted, set()) is None
+
+
 def script(monkeypatch, *decisions):
     seen = []
     sequence = iter(decisions)
@@ -43,6 +57,33 @@ def send(message="", context=None, files=None, selection=None):
     return client.post("/api/investigate", data={
         "user_query": message, "context": json.dumps(context or {}),
         "interaction": json.dumps(selection or {})}, files=files)
+
+
+def test_confirm_adjustments_in_same_conversation(monkeypatch):
+    initial = agent.Ledger(billed_rupees="12000", payments=[
+        agent.PostedPayment(source="Insurer", gross_payment_rupees="8500", portion_for_other_bills_rupees="0")])
+
+    async def choose_reconciliation(case):
+        if "prior_ledger" in case:
+            return agent.review_adjustment(agent.Ledger.model_validate(case["prior_ledger"]), case)
+        return agent.ledger_result(initial)
+
+    monkeypatch.setattr(agent, "decide", choose_reconciliation)
+    context = send("Clinic billed ₹12,000 and insurer paid ₹8,500.").json()["context"]
+    for message, prefix, balance in [
+        ("₹500 of that ₹8,500 was for another visit.", "Allocate INR 500", "INR 4,000.00"),
+        ("I paid another ₹500 myself.", "Record a new patient", "INR 3,500.00"),
+    ]:
+        reply = send(message, context).json()
+        context = reply["context"]
+        question = reply["components"][0]
+        label = next(option for option in question["options"] if option.startswith(prefix))
+        reply = send(context=context, selection={"turn":len(context["history"])-1, "index":0,
+                     "component":"single_choice", "values":[label]}).json()
+        assert reply["components"][0]["rows"][-1]["value"] == balance
+        context = reply["context"]
+    rows = send("12000", context).json()["components"][0]["rows"]
+    assert [row["value"] for row in rows] == ["INR 12,000.00", "INR 8,000.00", "INR 500.00", "INR 3,500.00"]
 
 
 def test_receipts_duplicate_conflict_and_correction(monkeypatch):
