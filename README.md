@@ -1,5 +1,31 @@
 # DuCO-Agent
 
+## Interactive claim investigation
+
+The main composer uses a local Ollama model. Install Ollama for Windows, then run
+`ollama pull qwen2.5:7b`. Start the Ollama app (or `ollama serve` if it is stopped).
+To use another installed model with structured output support, set
+`$env:OLLAMA_MODEL = "your-model-name"` in the PowerShell window that starts the backend.
+The backend contacts Ollama on loopback port 11434. The offline household example
+remains available without a model. The provider settings for the older intake
+endpoint do not select the model for this composer.
+
+Start with a question or attach PDFs, images, or text together. Reply to a card,
+upload a requested document, or type a correction. The tab retains history,
+document text, duplicate fingerprints and tool results in memory until refreshed.
+Financial rows are produced by backend tools using integer paise. The model interprets
+evidence and supplies tool arguments. Check those arguments and the estimate against
+the actual policy before relying on a result.
+
+`POST /api/investigate` takes multipart `user_query`, `files`, prior `context`,
+and optional JSON `interaction`. It returns validated components, tool trace and
+the next context. The model may read document excerpts, reconcile actual payments,
+estimate one policy or coordinate two evidenced policies. The frontend owns the
+layout, Markdown rendering and draft report download. A provider or validation
+failure preserves the last successful turn for retry.
+
+
+
 DuCO-Agent is a local assessment demo for coordinating two mock employer health plans. It extracts a fictional PT invoice, MRI report, surgeon estimate, and user request; queries simulated insurer services; calculates coordinated benefits; and drafts prior-authorization letters.
 
 > **Assessment demo only.** The insurer responses, coverage rules, and amounts are fictional assumptions. They are not a coverage guarantee, medical opinion, coding determination, or substitute for the actual plan documents and insurer decisions. Letters are drafts for the treating provider to review and sign.

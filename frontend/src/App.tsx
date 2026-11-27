@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Square, LoaderCircle, ArrowDown, AudioLines, Plus, Sun, Moon, Send, CircleAlert, FileText, Play, ShieldCheck, Sparkles, VolumeX } from "lucide-react";
+import { Cards, type Reply } from "./Interaction";
 import CostFlow from "./CostFlow";
 import { inr } from "./format";
 import type { Analysis, Letter } from "./types";
@@ -15,10 +16,8 @@ export default function App() {
   const [scenario, setScenario] = useState("standard");
   const [files, setFiles] = useState<File[]>([]);
   const [context, setContext] = useState<Record<string, unknown>>({});
-  const [claimName, setClaimName] = useState("Claim 1");
-  const [newClaim, setNewClaim] = useState("");
   const [planner, setPlanner] = useState("");
-  const [turns, setTurns] = useState<{user: string; reply: string; complete: boolean; claim: string; trace: string[]; notice?: string}[]>([]);
+  const [turns, setTurns] = useState<{user:string; components:unknown[]; trace:string[]}[]>([]);
   const [playing, setPlaying] = useState(false);
 
   useEffect(() => () => window.speechSynthesis?.cancel(), []);
@@ -42,37 +41,38 @@ export default function App() {
   }, []);
 
   const pending = useRef<AbortController | null>(null);
+  const [outgoing, setOutgoing] = useState("");
   const [status, setStatus] = useState("");
   useEffect(() => () => pending.current?.abort(), []);
 
-  async function analyze(request: (signal: AbortSignal) => Promise<Response>, message: string) {
+  async function analyze(request: (signal: AbortSignal) => Promise<Response>, message: string, submitted?: string, clearComposer = true) {
     if (pending.current) return;
     const controller = new AbortController();
     pending.current = controller;
+    setOutgoing(submitted ?? "");
     setBusy(true);
     setOpen(false);
     setError("");
     setStatus(message);
     try {
       const response = await request(controller.signal);
-      if (!response.ok) throw new Error(await response.text());
+      if (!response.ok) {
+        const errorBody = await response.json().catch(() => null);
+        throw new Error(typeof errorBody?.detail === "string" ? errorBody.detail : "The request failed. Please retry.");
+      }
       const data = await response.json();
       if (!controller.signal.aborted) {
-        if (data.status === "clarify" || data.status === "resolved") {
+        if (submitted !== undefined) {
+          if (!Array.isArray(data?.components) || !data.components.length || !Array.isArray(data.context?.history) || !Array.isArray(data.context?.documents))
+            throw new Error("The response could not be displayed. Your inputs are ready to retry.");
           setContext(data.context);
-          setClaimName(data.context.active || claimName);
-          setPlanner(data.planner || "Deterministic planner");
-          setTurns(prev => [...prev, {user: [question, ...files.map(file => file.name)].filter(Boolean).join(" · "), reply: data.message, complete: data.status === "resolved", claim: data.context.active || claimName, notice: data.planner_notice, trace: (data.trace || []).map((step: {claim: string; planner: string; tool: string}) => [step.claim, step.planner, step.tool].join(" · "))}]);
+          setPlanner(data.planner);
+          setTurns(prev => [...prev, {user: submitted, components:data.components, trace:Array.isArray(data.trace)?data.trace.filter((v:unknown)=>typeof v==="string"):[]}]);
           setResult(null);
-          setFiles([]);
-          setQuestion("");
-          setStatus(data.status === "clarify" ? "More information needed." : "Case reviewed.");
+          if (clearComposer) { setFiles([]); setQuestion(""); }
+          setStatus("");
           return;
         }
-        setTurns([]);
-        setPlanner("");
-        setClaimName("Claim 1");
-        setContext({});
         setResult(data);
         setStatus("Analysis complete. Review the results below.");
       }
@@ -85,6 +85,7 @@ export default function App() {
       if (pending.current === controller) {
         pending.current = null;
         setBusy(false);
+        setOutgoing("");
       }
     }
   }
@@ -93,6 +94,7 @@ export default function App() {
     pending.current?.abort();
     pending.current = null;
     setBusy(false);
+    setOutgoing("");
     setStatus("Request stopped. Your inputs are ready to use again.");
   }
 
@@ -101,19 +103,21 @@ export default function App() {
     return analyze(signal => fetch(`${API}/api/analyze/demo?${params}`, { method: "POST", signal }), "Processing the sample case…");
   }
 
-  async function runUploads() {
-    if (!files.length && !question.trim()) {
+  async function runUploads(reply?: Reply, attached?: File[]) {
+    const selected = attached ?? (reply ? [] : files);
+    const message = reply ? "" : question.trim();
+    if (!selected.length && !message && !reply) {
       setError("Enter a question or attach a document.");
       return;
     }
     return analyze(async signal => {
       const form = new FormData();
-      form.set("user_query", question.trim());
-      form.set("claim", claimName);
+      form.set("user_query", message);
+      if (reply) form.set("interaction", JSON.stringify(reply));
       form.set("context", JSON.stringify(context));
-      files.forEach(file => form.append("files", file));
-      return fetch(`${API}/api/analyze`, { method: "POST", body: form, signal });
-    }, "Processing your documents and estimating coverage…");
+      selected.forEach(file => form.append("files", file));
+      return fetch(`${API}/api/investigate`, { method: "POST", body: form, signal });
+    }, selected.length ? "Reading documents and investigating your case…" : "Reviewing evidence and checking the next step…", [message, ...(reply?.values ?? []), ...selected.map(f=>f.name)].filter(Boolean).join(" · "), !reply);
   }
 
   function toggleSpeech() {
@@ -144,22 +148,14 @@ export default function App() {
       </header>
       <section className="intake" id="top">
         <h1>Coverage review</h1>
-        <p>Start with a question or any relevant document. For several claims in one message, put each under a separate “Claim: name” heading.</p>
-        {turns.length > 0 && <section aria-label="Case conversation">
-          {turns.map((turn, index) => <article className="panel detail-panel" key={index}>
-            <strong>{turn.claim} · You</strong><p>{turn.user}</p><strong>{turn.complete ? "Result" : "Follow-up"}</strong>
-            <p style={{whiteSpace:"pre-line"}}>{turn.reply}</p>
-            {turn.notice && <p>{turn.notice}</p>}
-            {turn.trace.length > 0 && <details><summary>Planner actions</summary><ul>{turn.trace.map((item,i) => <li key={i}>{item}</li>)}</ul></details>}
+        <p>Start with a bill, a coverage question, or a document. You can add evidence as the investigation progresses.</p>
+        {(turns.length > 0 || outgoing) && <section className="case-thread" aria-label="Case conversation">
+          {turns.map((turn,index)=><article className="case-turn" key={index}>
+            <div className="case-user">{turn.user}</div><span className="case-speaker">DuCO Agent</span>
+            <Cards items={turn.components} turn={index} disabled={busy || index !== turns.length-1} onAnswer={runUploads}/>
+            {!!turn.trace.length && <details><summary>Tools used</summary><ol>{turn.trace.map((item,i)=><li key={i}>{item}</li>)}</ol></details>}
           </article>)}
-          <fieldset disabled={busy}><legend>Claims in this conversation</legend>
-            <label>Current claim <select value={claimName} onChange={e => { setClaimName(e.target.value); setFiles([]); setQuestion(""); }}>
-              {Array.from(new Set([...Object.keys(context.claims || {}), claimName])).map(name => <option key={name}>{name}</option>)}
-            </select></label>
-            <label>New claim name <input value={newClaim} maxLength={100} onChange={e => setNewClaim(e.target.value)} /></label>
-            <button type="button" disabled={!newClaim.trim() || Object.keys(context.claims || {}).includes(newClaim.trim())}
-              onClick={() => { setClaimName(newClaim.trim()); setNewClaim(""); setQuestion(""); setFiles([]); }}>Add claim</button>
-          </fieldset>
+          {outgoing && <article className="case-turn" aria-busy="true"><div className="case-user">{outgoing}</div><div className="case-thinking"><LoaderCircle size={16}/>{status}</div></article>}
         </section>}
         <div className="composer" ref={composer} onKeyDown={e => { if (e.key === "Escape") { setOpen(false); composer.current?.querySelector("button")?.focus(); } }}>
           <button className="add" disabled={busy} aria-label="Add case input" aria-expanded={open} onClick={() => setOpen(!open)}><Plus/></button>
@@ -176,9 +172,9 @@ export default function App() {
             e.target.value = "";
           }}/>
           <textarea readOnly={busy} aria-label="Coverage question" rows={2} placeholder="Ask about a bill or paste your voice transcript…" value={question} onChange={e => setQuestion(e.target.value)}/>
-          <button className="send" aria-label={busy ? "Stop request" : "Analyze selected files"} title={busy ? "Stop request" : "Send for analysis"} onClick={busy ? stop : runUploads}>{busy ? <Square size={18} fill="currentColor"/> : <Send size={19}/>}</button>
+          <button className="send" aria-label={busy ? "Stop request" : "Analyze selected files"} title={busy ? "Stop request" : "Send for analysis"} onClick={busy ? stop : () => runUploads()}>{busy ? <Square size={18} fill="currentColor"/> : <Send size={19}/>}</button>
         </div>
-        <div role="status" className="request-status">{busy && <LoaderCircle size={17} aria-hidden="true"/>}{status}</div>
+        <div role="status" className="request-status">{busy && !outgoing && <LoaderCircle size={17} aria-hidden="true"/>}{outgoing ? "" : status}</div>
         <div className="file-chips">{files.map((file,key) => <button key={key} disabled={busy} aria-label={`Remove ${file.name}`} onClick={() => setFiles(prev => prev.filter((_, i) => i !== key))}>{file.name} ×</button>)}</div>
         {error && <div role="alert" className="error-box">{error}</div>}
       </section>
@@ -188,7 +184,7 @@ export default function App() {
         <ol>
           <li>Choose <strong>Run sample case</strong> to explore the example without adding files.</li>
           <li>For document analysis, use <strong>+</strong> to attach any available image, PDF or text. A typed question alone can start a case.</li>
-          <li>Try “Which plan pays first, and how much will we owe?” Choose your deductible and claim order, then press Send.</li>
+          <li>Send your question, then answer inline or type a correction. A local Ollama model runs the investigation. The sample below runs offline.</li>
           <li>Check the extracted amounts and missing information before using the estimate. Review the draft letters with your provider.</li>
         </ol>
       </details>
