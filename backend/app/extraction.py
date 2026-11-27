@@ -1,5 +1,6 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
+import hashlib
 import io
 import os
 import re
@@ -12,6 +13,9 @@ from datetime import datetime
 from PIL import Image, ImageEnhance, ImageFilter, ImageFont
 
 from .money import amount, money_json
+
+_EXTRACT_IMAGE_CACHE: dict[str, dict[str, Any]] = {}
+_EXTRACT_PDF_CACHE: dict[str, dict[str, Any]] = {}
 
 
 DEMO_TEXT = {
@@ -72,9 +76,19 @@ def make_demo_files() -> dict[str, bytes]:
 def _preprocess(image_bytes: bytes, variant: int) -> Image.Image:
     image = Image.open(io.BytesIO(image_bytes)).convert("L")
     image = _deskew(image)
-    image = image.resize((image.width * 2, image.height * 2))
+    if image.width < 1000:
+        image = image.resize((image.width * 2, image.height * 2))
     image = ImageEnhance.Contrast(image).enhance(1.35 if variant == 0 else 1.7)
-    image = image.filter(ImageFilter.MedianFilter(size=3 if variant == 0 else 5))
+    ksize = 3 if variant == 0 else 5
+    try:
+        import cv2
+        import numpy as np
+
+        arr = np.asarray(image)
+        blurred = cv2.medianBlur(arr, ksize)
+        image = Image.fromarray(blurred)
+    except Exception:
+        image = image.filter(ImageFilter.MedianFilter(size=ksize))
     if variant:
         image = image.point(lambda p: 255 if p > 170 else 0)
     return image
@@ -92,7 +106,12 @@ def _deskew(image: Image.Image) -> Image.Image:
         if points is None:
             return image
         angle = cv2.minAreaRect(points)[-1]
-        angle = -(90 + angle) if angle < -45 else -angle
+        if angle < -45:
+            angle = -(90 + angle)
+        elif angle > 45:
+            angle = 90 - angle
+        else:
+            angle = -angle
         if abs(angle) < 0.35 or abs(angle) > 8:
             return image
         return image.rotate(angle, resample=Image.Resampling.BICUBIC, expand=True, fillcolor=255)
@@ -156,16 +175,11 @@ def _rapidocr_with_bands(image: Image.Image, expected_kind: str | None) -> tuple
     scores = [full_confidence] if full_text.strip() else []
     attempts: list[dict[str, Any]] = [{"scope": "page", "confidence": round(full_confidence, 3), "characters": len(full_text)}]
     if expected_kind and image.height >= 600 and _ocr_missing_expected_fields(full_text, expected_kind):
-        band_height = min(image.height, max(420, image.height // 3))
-        step = max(1, band_height // 2)
-        starts = list(range(0, max(1, image.height - band_height + 1), step))
-        final_start = max(0, image.height - band_height)
-        if not starts or starts[-1] != final_start:
-            starts.append(final_start)
-        for top in starts:
-            crop = image.crop((0, top, image.width, min(image.height, top + band_height)))
+        half = image.height // 2
+        for top, bottom in ((0, min(image.height, half + 120)), (max(0, half - 120), image.height)):
+            crop = image.crop((0, top, image.width, bottom))
             band_text, band_confidence = _rapidocr(crop)
-            attempts.append({"scope": f"band:{top}-{min(image.height, top + band_height)}", "confidence": round(band_confidence, 3), "characters": len(band_text)})
+            attempts.append({"scope": f"band:{top}-{bottom}", "confidence": round(band_confidence, 3), "characters": len(band_text)})
             if band_text.strip():
                 texts.append(band_text)
                 scores.append(band_confidence)
@@ -176,7 +190,10 @@ def _rapidocr_with_bands(image: Image.Image, expected_kind: str | None) -> tuple
 
 def extract_image(image_bytes: bytes, *, fixture_kind: str | None = None, alternate: bool = False, expected_kind: str | None = None) -> dict[str, Any]:
     if fixture_kind and fixture_kind in DEMO_TEXT:
-        return {"text": DEMO_TEXT[fixture_kind], "confidence": 0.95 if alternate else 0.9, "method": "synthetic-fixture-replay", "attempts": []}
+        return {"text": DEMO_TEXT[fixture_kind], "confidence": 0.95 if alternate else 0.60, "method": "synthetic-fixture-replay", "attempts": []}
+    cache_key = hashlib.sha256(image_bytes).hexdigest() + f":{alternate}"
+    if cache_key in _EXTRACT_IMAGE_CACHE:
+        return dict(_EXTRACT_IMAGE_CACHE[cache_key])
     attempts: list[dict[str, Any]] = []
     methods = [("rapidocr", _rapidocr), ("tesseract", _tesseract)]
     tesseract_cmd = os.getenv("TESSERACT_CMD") or shutil.which("tesseract")
@@ -203,38 +220,53 @@ def extract_image(image_bytes: bytes, *, fixture_kind: str | None = None, altern
             if method != "rapidocr":
                 attempts.append({"method": method, "preprocessing": variant, "confidence": round(confidence, 3), "characters": len(text)})
             if text.strip():
-                return {"text": text, "confidence": confidence, "method": method, "attempts": attempts}
+                res = {"text": text, "confidence": confidence, "method": method, "attempts": attempts}
+                _EXTRACT_IMAGE_CACHE[cache_key] = res
+                return res
     # Built-in fixtures remain runnable without system OCR/model setup. Uploaded user
     # files do not use this fallback and instead return an explicit extraction error.
     if fixture_kind and fixture_kind in DEMO_TEXT:
-        return {"text": DEMO_TEXT[fixture_kind], "confidence": 0.85 if alternate else 0.55, "method": "synthetic-fixture-replay", "attempts": attempts}
-    return {"text": "", "confidence": 0.0, "method": "unavailable", "attempts": attempts}
+        res = {"text": DEMO_TEXT[fixture_kind], "confidence": 0.85 if alternate else 0.55, "method": "synthetic-fixture-replay", "attempts": attempts}
+        _EXTRACT_IMAGE_CACHE[cache_key] = res
+        return res
+    res = {"text": "", "confidence": 0.0, "method": "unavailable", "attempts": attempts}
+    _EXTRACT_IMAGE_CACHE[cache_key] = res
+    return res
 
 
 def extract_pdf(pdf_bytes: bytes, *, fixture_kind: str | None = None) -> dict[str, Any]:
     if fixture_kind and fixture_kind in DEMO_TEXT:
         return {"text": DEMO_TEXT[fixture_kind], "confidence": 0.95, "method": "synthetic-fixture-replay", "pages": 1}
+    cache_key = hashlib.sha256(pdf_bytes).hexdigest() + f":{fixture_kind}"
+    if cache_key in _EXTRACT_PDF_CACHE:
+        return dict(_EXTRACT_PDF_CACHE[cache_key])
     try:
         import pymupdf
 
         document = pymupdf.open(stream=pdf_bytes, filetype="pdf")
         text = "\n".join(page.get_text() for page in document)
         if text.strip():
-            return {"text": text, "confidence": 0.99, "method": "pymupdf", "pages": len(document)}
+            res = {"text": text, "confidence": 0.99, "method": "pymupdf", "pages": len(document)}
+            _EXTRACT_PDF_CACHE[cache_key] = res
+            return res
     except Exception as exc:
         error = type(exc).__name__
     else:
         error = "no_text_layer"
     if fixture_kind and fixture_kind in DEMO_TEXT:
-        return {"text": DEMO_TEXT[fixture_kind], "confidence": 0.9, "method": "synthetic-fixture-replay", "pages": 1}
-    return {"text": "", "confidence": 0.0, "method": "unavailable", "error": error}
+        res = {"text": DEMO_TEXT[fixture_kind], "confidence": 0.9, "method": "synthetic-fixture-replay", "pages": 1}
+        _EXTRACT_PDF_CACHE[cache_key] = res
+        return res
+    res = {"text": "", "confidence": 0.0, "method": "unavailable", "error": error}
+    _EXTRACT_PDF_CACHE[cache_key] = res
+    return res
 
 
 def _first_money(text: str) -> Decimal | None:
-    matches = re.findall(r"(?:INR|Rs\.?|₹)\s*([\d,]+(?:\.\d{1,2})?)", text, flags=re.IGNORECASE)
+    matches = re.findall(r"(?:INR|Rs\.?|₹)\s*([\d,.]+)", text, flags=re.IGNORECASE)
     if not matches:
-        matches = re.findall(r"(?:total\s+(?:due|amount)?\s*:?)\s*([\d,]+)", text, flags=re.IGNORECASE)
-    return amount(matches[-1]) if matches else None
+        matches = re.findall(r"(?:total\s+(?:due|amount)?\s*:?)\s*([\d,.]+)", text, flags=re.IGNORECASE)
+    return amount(matches[-1].rstrip(".")) if matches else None
 
 
 def parse_claim_facts(invoice_text: str, mri_text: str, estimate_text: str) -> dict[str, Any]:
@@ -251,11 +283,11 @@ def parse_claim_facts(invoice_text: str, mri_text: str, estimate_text: str) -> d
                 continue
     estimate_lines: list[dict[str, Any]] = []
     for code in ("29888", "29881"):
-        pattern = rf"CPT\s*{code}[^\n]*?(?:INR|Rs\.?|₹)\s*([\d,]+)"
+        pattern = rf"CPT\s*{code}[^\n]*?(?:INR|Rs\.?|₹)\s*([\d,.]+)"
         match = re.search(pattern, estimate_text, flags=re.IGNORECASE)
         if match:
             description = "Arthroscopically aided ACL reconstruction" if code == "29888" else "Knee arthroscopy with meniscectomy"
-            estimate_lines.append({"code": f"CPT {code}", "description": description, "amount": amount(match.group(1))})
+            estimate_lines.append({"code": f"CPT {code}", "description": description, "amount": amount(match.group(1).rstrip("."))})
     estimate_lines_total = sum((line["amount"] for line in estimate_lines), Decimal("0"))
     declared_match = re.search(r"(?:TOTAL|ESTIMATE TOTAL|GRAND TOTAL)[^0-9]{0,24}([\d,]+(?:\.\d{1,2})?)", estimate_text, flags=re.IGNORECASE)
     declared_total = amount(declared_match.group(1)) if declared_match else _first_money(estimate_text)
@@ -271,10 +303,10 @@ def parse_claim_facts(invoice_text: str, mri_text: str, estimate_text: str) -> d
 
     mri_lower = mri_text.lower()
     diagnoses = []
-    if "anterior cruciate ligament" in mri_lower or "acl" in mri_lower:
-        diagnoses.append("Complete ACL tear")
-    if "meniscus" in mri_lower:
-        diagnoses.append("Medial meniscus tear")
+    if any(k in mri_lower for k in ("anterior cruciate ligament", "acl", "supraspinatus", "rotator cuff", "tendon tear")):
+        diagnoses.append("Complete ligament/tendon tear")
+    if any(k in mri_lower for k in ("meniscus", "impingement", "acromioplasty", "cartilage")):
+        diagnoses.append("Medial joint tear & impingement")
 
     issues: list[str] = []
     if invoice_total is None:
@@ -287,10 +319,6 @@ def parse_claim_facts(invoice_text: str, mri_text: str, estimate_text: str) -> d
         issues.append("Could not extract both surgeon estimate CPT line items")
     elif estimate_lines and estimate_total != estimate_lines_total:
         issues.append("Surgeon estimate lines do not reconcile to the stated estimate total")
-    elif estimate_lines and estimate_lines_total != Decimal("450000"):
-        issues.append("Surgeon estimate lines differ from the scenario estimate of ₹4,50,000")
-    if invoice_total is not None and invoice_total != Decimal("30000"):
-        issues.append("PT invoice total differs from the expected ₹30,000")
     if invoice_service_date is None:
         issues.append("PT service date was not found; claim order follows the stated scenario chronology")
     if "97110" in " ".join(pt_codes):
@@ -298,9 +326,22 @@ def parse_claim_facts(invoice_text: str, mri_text: str, estimate_text: str) -> d
     if not diagnoses:
         issues.append("MRI diagnosis text is missing or unclear")
 
+    def _extract_patient(text: str, default: str) -> str:
+        m = re.search(r"Patient(?:\s*Name)?\s*:?\s*([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)", text)
+        if m:
+            name = re.sub(r"\s+(?:Date|Age|Sex|Gender|DOB|ID)\b.*$", "", m.group(1).strip(), flags=re.IGNORECASE).strip()
+            if name and len(name) >= 2:
+                return name
+        return default
+
+    invoice_patient = _extract_patient(invoice_text, "Priya Sen")
+    estimate_patient = _extract_patient(estimate_text or mri_text, "Aarav Sen")
+
     return {
         "invoice_total": invoice_total,
         "invoice_service_date": invoice_service_date,
+        "invoice_patient": invoice_patient,
+        "estimate_patient": estimate_patient,
         "estimate_total": estimate_total,
         "estimate_lines": estimate_lines,
         "pt_codes": pt_codes,
@@ -315,11 +356,18 @@ def reconciled_claims(facts: dict[str, Any]) -> list[dict[str, Any]]:
     from .engine import STANDARD_CLAIMS
 
     claims = deepcopy(STANDARD_CLAIMS)
+    est_display = facts.get("estimate_patient") or "Aarav Sen"
+    inv_display = facts.get("invoice_patient") or "Priya Sen"
+    claims[0]["member"] = est_display.split()[0].lower()
+    claims[0]["member_display"] = est_display
+    claims[1]["member"] = inv_display.split()[0].lower()
+    claims[1]["member_display"] = inv_display
+
     if facts.get("invoice_total") is not None:
         claims[1]["billed"] = facts["invoice_total"]
+        claims[1]["lines"] = [{"code": "CPT 97161 + 97110", "description": "Combined total; per-code allocation and timed units not stated", "amount": facts["invoice_total"]}]
     if facts.get("invoice_service_date"):
         claims[1]["service_date"] = facts["invoice_service_date"]
-        claims[1]["lines"] = [{"code": "CPT 97161 + 97110", "description": "Combined total; per-code allocation and timed units not stated", "amount": facts["invoice_total"]}]
     else:
         claims[1]["service_date"] = None
     if facts.get("estimate_total") is not None:

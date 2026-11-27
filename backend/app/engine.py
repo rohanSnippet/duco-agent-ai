@@ -53,13 +53,25 @@ STANDARD_CLAIMS: list[dict[str, Any]] = [
 ]
 
 
-def primary_and_secondary(member: str) -> tuple[str, str]:
-    details = MEMBERS[member]
-    return details["own_plan"], details["other_plan"]
+def primary_and_secondary(member: str, claim: dict[str, Any] | None = None) -> tuple[str, str]:
+    if member in MEMBERS:
+        details = MEMBERS[member]
+        return details["own_plan"], details["other_plan"]
+    if claim and claim.get("own_plan") and claim.get("other_plan"):
+        return claim["own_plan"], claim["other_plan"]
+    if claim and ("surgery" in claim.get("id", "") or "arthroscop" in claim.get("description", "").lower()):
+        return "B", "A"
+    return "A", "B"
 
 
-def _accumulator_key(plan_id: str, member: str, family_mode: bool) -> str:
-    return f"{plan_id}:family-sen" if family_mode else f"{plan_id}:{member}"
+def _household_token(claims: list) -> str:
+    """Derive a stable, case-independent token for the family accumulator key."""
+    members = sorted({c.get("member", "") for c in claims})
+    return ":".join(members) if members else "shared"
+
+
+def _accumulator_key(plan_id: str, member: str, family_mode: bool, household_token: str = "sen-household") -> str:
+    return f"{plan_id}:family:{household_token}" if family_mode else f"{plan_id}:{member}"
 
 
 def _member_liability(
@@ -104,16 +116,17 @@ def run_cob(
     """Run the explicitly illustrative, non-duplicating mock COB model."""
     work = [dict(claim) for claim in (claims or STANDARD_CLAIMS)]
     if claim_order == "surgery-first":
-        work.sort(key=lambda c: (c["member"] != "aarav", c["service_date"]))
+        work.sort(key=lambda c: ("surgery" not in c.get("id", "") and "arthroscop" not in c.get("description", "").lower(), c["service_date"]))
     else:
-        # Known service dates are honored. When dates are absent, preserve the
-        # scenario's stated chronology: completed PT before planned surgery.
-        work.sort(key=lambda c: (c.get("service_date") or "9999-12-31", 0 if c["member"] == "priya" else 1, c["id"]))
+        work.sort(key=lambda c: (c.get("service_date") or "9999-12-31", 0 if ("pt" in c.get("id", "") or "therapy" in c.get("description", "").lower()) else 1, c["id"]))
 
+    # Derive a stable household token from the actual members in the claim set.
+    household_token = _household_token(work)
+    active_members = set(MEMBERS.keys()) | {c["member"] for c in work}
     accumulators: dict[str, dict[str, Decimal]] = {}
     for plan_id in TERMS:
-        for member in MEMBERS:
-            key = _accumulator_key(plan_id, member, family_mode)
+        for member in active_members:
+            key = _accumulator_key(plan_id, member, family_mode, household_token)
             initial = (initial_accumulators or {}).get(key, {})
             accumulators[key] = {
                 "deductible_used": amount(initial.get("deductible_used", 0)),
@@ -125,9 +138,9 @@ def run_cob(
     for claim in work:
         billed = amount(claim["billed"])
         member = claim["member"]
-        primary_id, secondary_id = primary_and_secondary(member)
-        primary_key = _accumulator_key(primary_id, member, family_mode)
-        secondary_key = _accumulator_key(secondary_id, member, family_mode)
+        primary_id, secondary_id = primary_and_secondary(member, claim)
+        primary_key = _accumulator_key(primary_id, member, family_mode, household_token)
+        secondary_key = _accumulator_key(secondary_id, member, family_mode, household_token)
 
         primary_before = dict(accumulators[primary_key])
         primary = _member_liability(billed, TERMS[primary_id], accumulators[primary_key])
@@ -138,10 +151,11 @@ def run_cob(
         secondary_payment = min(primary["member_share"], secondary["insurer_benefit"])
         patient_share = primary["member_share"] - secondary_payment
         total = primary_payment + secondary_payment + patient_share
+        member_display = claim.get("member_display") or MEMBERS.get(member, {}).get("display_name") or member.title()
         result = {
             "id": claim["id"],
             "member": member,
-            "member_name": MEMBERS[member]["display_name"],
+            "member_name": member_display,
             "description": claim["description"],
             "service_date": claim["service_date"],
             "codes": claim["codes"],
