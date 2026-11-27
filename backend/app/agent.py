@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 from datetime import datetime, timezone
@@ -13,16 +14,20 @@ from .insurers import InsurerPair
 from .letters import make_letters
 from .money import amount, money_json, rupees_in_words
 
+logger = logging.getLogger("duco.agent")
 
 FLOW = ["INTAKE", "EXTRACT", "VERIFY", "CODE_LOOKUP", "ORDER_PAYERS", "AUTH_CHECK", "ADJUDICATE", "VALIDATE", "GENERATE"]
 
 
 def _event(trace: list[dict[str, Any]], kind: str, state: str, detail: str, **extra: Any) -> None:
     trace.append({"index": len(trace) + 1, "kind": kind, "state": state, "detail": detail, **extra})
+    if kind in ("tool_call", "reflection", "repair", "validation", "fallback"):
+        logger.info(f"[AGENT EVENT] [{state}] {kind.upper()}: {detail}")
 
 
 def _transition(trace: list[dict[str, Any]], source: str, target: str, reason: str) -> None:
     _event(trace, "transition", target, reason, from_state=source, to_state=target)
+    logger.info(f"[AGENT STATE] {source} -> {target} | {reason}")
 
 
 def privacy_safe_payload(facts: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -120,7 +125,7 @@ def _extract(bundle: dict[str, bytes], demo: bool, trace: list[dict[str, Any]], 
 
 
 def _auth_stage(pair: InsurerPair, claims: list[dict[str, Any]], scenario: str, trace: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    surgery = next(claim for claim in claims if claim["member"] == "aarav")
+    surgery = next((claim for claim in claims if "surgery" in claim.get("id", "") or "arthroscop" in claim.get("description", "").lower()), claims[0])
     auth_by_plan: dict[str, dict[str, Any]] = {}
     for plan in ("A", "B"):
         result = pair.for_plan(plan).authorization(surgery["id"], surgery["codes"], ["conservative_treatment_history", "planned_surgery_date", "facility_name"])
@@ -162,8 +167,7 @@ def run_case(
     current = "VERIFY"
     repair_count = 0
     needs_repair = (
-        demo
-        or facts.get("invoice_total") is None
+        facts.get("invoice_total") is None
         or facts.get("estimate_total") is None
         or len(facts.get("estimate_lines", [])) != 2
         or len(facts.get("pt_codes", [])) != 2
@@ -172,7 +176,7 @@ def run_case(
     )
     if needs_repair:
         repair_count += 1
-        repair_reason = "Synthetic fixture replay requested a second reconciliation pass" if demo else "Invoice/estimate verification requested an independent high-contrast OCR pass"
+        repair_reason = "Extraction incomplete or low-confidence; requesting an independent high-contrast OCR pass" if not demo else "Low OCR confidence detected on synthetic fixture; running alternate preprocessing pass"
         _event(trace, "reflection", current, repair_reason, repair_attempt=repair_count, issues=facts["issues"])
         alternate_facts, alternate_sources = _extract(bundle, demo, trace, alternate=True)
         demo_extraction_incomplete = (
@@ -269,12 +273,14 @@ def run_case(
 
     _transition(trace, current, "GENERATE", "Create draft letters, cost-flow data, and plain-language audio script")
     current = "GENERATE"
-    surgery = next(claim for claim in cob["results"] if claim["member"] == "aarav")
+    surgery = next((claim for claim in cob["results"] if "surgery" in claim.get("id", "") or "arthroscop" in claim.get("description", "").lower()), cob["results"][0])
     letters = make_letters(surgery, auth_by_plan)
-    pt = next(claim for claim in cob["results"] if claim["member"] == "priya")
+    pt = next((claim for claim in cob["results"] if claim["id"] != surgery["id"]), cob["results"][-1])
+    s_name = surgery.get("member_name") or surgery["member"].title()
+    p_name = pt.get("member_name") or pt["member"].title()
     audio_script = (
-        f"Here is the estimate for your household. For Aarav's surgery, Plan B pays {rupees_in_words(surgery['primary_payment'])} and Plan A pays {rupees_in_words(surgery['secondary_payment'])}; "
-        f"the mock patient share is {rupees_in_words(surgery['patient_share'])}. For Priya's therapy bill, Plan A pays {rupees_in_words(pt['primary_payment'])} and Plan B pays {rupees_in_words(pt['secondary_payment'])}; "
+        f"Here is the estimate for your household. For {s_name}'s surgery, Plan {surgery['primary_plan']} pays {rupees_in_words(surgery['primary_payment'])} and Plan {surgery['secondary_plan']} pays {rupees_in_words(surgery['secondary_payment'])}; "
+        f"the mock patient share is {rupees_in_words(surgery['patient_share'])}. For {p_name}'s therapy bill, Plan {pt['primary_plan']} pays {rupees_in_words(pt['primary_payment'])} and Plan {pt['secondary_plan']} pays {rupees_in_words(pt['secondary_payment'])}; "
         f"the mock patient share is {rupees_in_words(pt['patient_share'])}. These are illustrative estimates under the displayed assumptions, not an insurer decision. The surgery authorization letters are drafts and still need the surgeon's missing details and signature."
     )
     result = {

@@ -23,11 +23,14 @@ class MockInsurer:
         self.auth_attempts[claim_id] += 1
         surgical = any(code in ("CPT 29888", "CPT 29881") for code in codes)
         if not surgical:
-            status, requested = "not_required", []
+            status, requested, denial_reason = "not_required", [], None
         elif self.scenario == "additional-info" and self.plan_id == "A":
-            status, requested = "additional_info_needed", ["conservative_treatment_history", "planned_surgery_date"]
+            status, requested, denial_reason = "additional_info_needed", ["conservative_treatment_history", "planned_surgery_date"], None
+        elif self.scenario == "denial" and self.plan_id == "B":
+            # Simulates a payer denial when conservative-treatment documentation is absent
+            status, requested, denial_reason = "denied", ["conservative_treatment_history"], "Medical necessity not established: no documented conservative treatment prior to surgery request."
         else:
-            status, requested = "required_draft_ready", []
+            status, requested, denial_reason = "required_draft_ready", [], None
         result = {
             "plan": self.plan_id,
             "claim_id": claim_id,
@@ -35,6 +38,7 @@ class MockInsurer:
             "codes": codes,
             "required_documents": requested,
             "still_missing": missing if requested else [],
+            "denial_reason": denial_reason,
             "submission_status": "not_submitted",
         }
         self.calls.append({"endpoint": "authorization", "result": result})
