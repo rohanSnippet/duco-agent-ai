@@ -716,7 +716,7 @@ async def turn(user_query: str = Form(""), context: str = Form("{}"), interactio
                 raise HTTPException(413, "Each document must be 12 MB or smaller.")
             ident = hashlib.sha256(data).hexdigest()
             _UPLOADED_FILE_CACHE[ident] = data
-            existing = next((doc for doc in docs if doc["id"] == ident), None)
+            existing = next((doc for doc in docs if doc["id"] == ident), None) or next((pf for pf in pending_files if pf["id"] == ident), None)
             attached.append({"id": ident, "duplicate": bool(existing)})
             if existing:
                 logger.info(f"[INVESTIGATE] Existing/duplicate document attached: {file.filename} (id={ident[:8]})")
@@ -753,11 +753,27 @@ async def turn(user_query: str = Form(""), context: str = Form("{}"), interactio
         or "aarav and priya" in user_text
     )
 
-    is_household = (
-        len(matched) > 0
-        or use_sample
-        or any(k in user_text for k in ("aarav", "priya", "sen", "surgery", "knee", "pt", "physiotherapy", "pre-auth", "letter", "plan a", "plan b", "which plan", "out of pocket"))
-    )
+    is_household = len(matched) > 0 or use_sample
+    has_all_three = ("invoice" in matched and "mri" in matched and "estimate" in matched) or use_sample
+
+    if pending_files and not (is_household and has_all_three):
+        for pf in pending_files:
+            if any(d["id"] == pf["id"] for d in docs):
+                continue
+            try:
+                found = ({"text": pf["data"].decode("utf-8-sig"), "confidence": 1} if pf["ext"] == ".txt" else
+                         await run_in_threadpool(extract_pdf if pf["ext"] == ".pdf" else extract_image, pf["data"]))
+            except Exception:
+                found = {"text": "", "confidence": 0}
+            if len(found["text"]) > 120000 or len(docs) >= 60:
+                raise HTTPException(413, "Document collection exceeds the local case limit.")
+            docs.append({"id": pf["id"], "name": pf["name"][:300], "text": found["text"], "confidence": found["confidence"]})
+        for d in docs:
+            role = _classify_document(d.get("name", ""), d.get("text", ""))
+            if role and role not in matched:
+                matched[role] = d
+        is_household = len(matched) > 0 or use_sample
+        has_all_three = ("invoice" in matched and "mri" in matched and "estimate" in matched) or use_sample
 
     logger.info(f"[INVESTIGATE] Scenario detection: is_household={is_household}, matched_roles={list(matched.keys())}, use_sample={use_sample}")
 
