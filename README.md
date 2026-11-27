@@ -101,9 +101,41 @@ python -m pip install -r requirements.txt
 uvicorn app.main:app --reload --port 8000
 ```
 
-*(Optional)* To use a local Ollama model for conversational follow-up reasoning, install Ollama, run `ollama pull qwen3:0.6b`, and start `ollama serve`. You may optionally create a local `backend/.env` file (gitignored) with `OLLAMA_MODEL=qwen3:0.6b` or `OPENAI_API_KEY=...`.
+*(Optional)* Follow the **Local Ollama Setup** section below if you want local LLM reasoning for conversational investigation and follow-up Q&A.
 
-### 2. Frontend
+### 2. Local Ollama Setup & Configuration (Free, Offline LLM)
+
+DuCO-Agent uses **Ollama** on `http://127.0.0.1:11434` as its local text planner and conversational assistant (note: images and PDFs are processed locally by RapidOCR/PyMuPDF, so any text-capable Ollama model with structured JSON support works).
+
+1. **Install Ollama**:
+   - **Windows / macOS**: Download and run the installer from [https://ollama.com/download](https://ollama.com/download).
+   - **Linux / Ubuntu**:
+     ```bash
+     curl -fsSL https://ollama.com/install.sh | sh
+     ```
+2. **Pull the Default Model (`qwen3:0.6b`)**:
+   ```powershell
+   ollama pull qwen3:0.6b
+   ```
+   *(Lightweight 4-bit model tuned for low-RAM laptops using 2 threads and a 4,096-token context window.)*
+3. **Start & Verify Ollama**:
+   ```powershell
+   ollama serve
+   ```
+   *(If Ollama is already running in your system tray, `ollama serve` will say the port is in use—that means it's ready. Verify with:)*
+   ```powershell
+   curl http://127.0.0.1:11434/api/tags
+   ```
+4. **Configure `backend/.env`** *(gitignored, local only)*:
+   Create `backend/.env` and set:
+   ```env
+   OLLAMA_MODEL=qwen3:0.6b
+   LLM_PROVIDER=offline
+   ALLOWED_ORIGIN=http://localhost:5173
+   ```
+   To switch to a different installed Ollama model (e.g., `qwen2.5:1.5b` or `llama3.2:3b`), pull it with `ollama pull <model>` and update `OLLAMA_MODEL=<model>` in `backend/.env`, then restart Uvicorn.
+
+### 3. Frontend
 ```powershell
 cd frontend
 npm.cmd install
