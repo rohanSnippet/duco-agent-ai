@@ -91,3 +91,18 @@ npm.cmd test -- --run
 
 Keep the GitHub repository private. Develop on `feature/intake-agent`, `feature/cob-logic`, and `feature/multi-modal-outputs`; use Conventional Commit messages and PRs into `main`. Do not commit or push directly to `main`. Configure `main` to require PRs and CI checks when the GitHub plan permits it. If branch protection is unavailable, feature-branch-only pushes remain mandatory. Merge PRs with merge commits or rebase; do not squash. Never deploy this assessment demo without explicit approval.
 
+
+### Live planning across claims
+
+In `backend/.env`, set `LLM_PROVIDER=groq`, `GROQ_MODEL=openai/gpt-oss-120b`, and your local `GROQ_API_KEY`. Restart FastAPI. Alternatively select `openai` with `OPENAI_MODEL` and `OPENAI_API_KEY`, or `offline`. The upload conversation uses local tools for calculations and letter contents. Provider calls receive claim tokens, intent categories, missing field names and completed tool names. Only successful tool selections receive a live planner label. Failed calls fall back for that turn and display a notice.
+
+Try pasting this single message:
+
+    Claim: Surgery
+    Which plan pays first?
+    Primary: Maple Mutual
+    Claim: Therapy
+    What will I owe?
+    Allowed amount: 8000
+
+Answer the follow-up for the selected claim, switch between claims using **Current claim**, or add another one. Attach documents with one selected claim. Claim facts stay in browser memory until refresh. Each estimate uses the remaining balances confirmed for that claim; the conversation does not automatically roll balances between claims. The existing Run sample case button still follows its separate assessment workflow.
