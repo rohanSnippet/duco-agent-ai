@@ -69,7 +69,8 @@ Set `OPENAI_API_KEY` in `backend/.env`. `OPENAI_MODEL` defaults to `gpt-6.2-sol`
 
 - `GET /api/health`
 - `POST /api/analyze/demo?scenario=standard&deductible_mode=individual&claim_order=chronological`
-- `POST /api/analyze` (multipart: `user_query`, `priya_pt_invoice`, `aarav_mri_report`, `surgeon_estimate`)
+- `POST /api/analyze` accepts multipart turns with optional `user_query`, repeated `files` (PNG, JPEG, PDF or TXT) and JSON `context` from the preceding turn. Send at least one question, answer or file. A `clarify` response asks for a missing fact; a `resolved` response contains the single-claim result. Context lives in browser memory. The deterministic intake supports payer order, standard cost sharing and authorization drafts. Clear role labels such as `Employee plan: …` and `Dependent plan: …` may also be provided in a document.
+- `POST /api/analyze/legacy` retains the original named-file sample upload interface.
 - `POST /api/mock/{plan}/eligibility`, `/authorization`, and `/claims` (simulated stateful insurer operations)
 
 The demo can be run with `scenario=additional-info` to see an insurer request missing conservative-treatment details and the agent route back through verification. Missing clinical fields are left as explicit placeholders.
@@ -89,3 +90,4 @@ npm.cmd test -- --run
 ## Repository workflow
 
 Keep the GitHub repository private. Develop on `feature/intake-agent`, `feature/cob-logic`, and `feature/multi-modal-outputs`; use Conventional Commit messages and PRs into `main`. Do not commit or push directly to `main`. Configure `main` to require PRs and CI checks when the GitHub plan permits it. If branch protection is unavailable, feature-branch-only pushes remain mandatory. Merge PRs with merge commits or rebase; do not squash. Never deploy this assessment demo without explicit approval.
+

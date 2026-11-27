@@ -74,7 +74,7 @@ def _normal_benefit(allowed: int, plan: Policy, member_id: str, state: Accumulat
     ded = min(allowed, max(0, ded_limit - before_ded))
     coins = int((Decimal(allowed - ded) * terms.coinsurance_rate).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
     raw_share = ded + coins + terms.copay_paise
-    share = min(raw_share, max(0, cap_limit - before_oop))
+    share = min(allowed, raw_share, max(0, cap_limit - before_oop))
     pool.deductible_met_paise += ded
     pool.oop_used_paise += share
     return {"deductible_before": before_ded, "oop_before": before_oop, "deductible_applied": ded,
@@ -91,7 +91,7 @@ def adjudicate_claim(claim: Claim, policies: list[Policy], household: Household,
     p_calc = _normal_benefit(allowed, primary, claim.member_id, accumulator_state, options)
     s_calc = _normal_benefit(allowed, secondary, claim.member_id, accumulator_state, options)
     p_paid = p_calc["normal_benefit"]
-    if options.secondary_mode == "non_duplication":
+    if "non_duplication" in (options.secondary_mode, secondary.terms.secondary_mode):
         s_paid = min(p_calc["member_share"], max(0, s_calc["normal_benefit"] - p_paid))
     else:
         s_paid = min(p_calc["member_share"], s_calc["normal_benefit"])
@@ -100,7 +100,9 @@ def adjudicate_claim(claim: Claim, policies: list[Policy], household: Household,
         pool.deductible_met_paise -= s_calc["deductible_applied"]
         pool.oop_used_paise -= s_calc["member_share"]
         pool.deductible_met_paise += min(s_calc["deductible_applied"], s_paid)
-        pool.oop_used_paise += s_paid
+        pool.oop_used_paise += min(s_calc["member_share"], s_paid)
+        s_calc["deductible_after"] = pool.deductible_met_paise
+        s_calc["oop_after"] = pool.oop_used_paise
     patient = allowed - p_paid - s_paid
     if min(p_paid, s_paid, patient) < 0 or s_paid > p_calc["member_share"] or p_paid + s_paid + patient != allowed:
         raise ArithmeticError("COB payment invariant failed")
@@ -110,3 +112,4 @@ def adjudicate_claim(claim: Claim, policies: list[Policy], household: Household,
             "secondary_paid_paise": s_paid, "patient_share_paise": patient,
             "calculations": {primary.id: p_calc, secondary.id: s_calc},
             "illustrative_only": True, "label": "Illustrative, not an insurer decision"}
+

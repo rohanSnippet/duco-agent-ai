@@ -1,0 +1,99 @@
+{
+  "household": {
+    "members": [
+      {
+        "id": "aarav",
+        "display_name": "Aarav Sen",
+        "relationship": "spouse"
+      },
+      {
+        "id": "priya",
+        "display_name": "Priya Sen",
+        "relationship": "spouse"
+      }
+    ]
+  },
+  "policies": [
+    {
+      "id": "A",
+      "insurer_name": "Insurer1 / Plan A",
+      "policyholder_member_id": "priya",
+      "covered_members": [
+        {
+          "member_id": "aarav",
+          "role": "dependent"
+        },
+        {
+          "member_id": "priya",
+          "role": "employee"
+        }
+      ],
+      "terms": {
+        "deductible_paise": 2000000,
+        "coinsurance_rate": "0.20",
+        "out_of_pocket_cap_paise": 10000000
+      }
+    },
+    {
+      "id": "B",
+      "insurer_name": "Insurer2 / Plan B",
+      "policyholder_member_id": "aarav",
+      "covered_members": [
+        {
+          "member_id": "aarav",
+          "role": "employee"
+        },
+        {
+          "member_id": "priya",
+          "role": "dependent"
+        }
+      ],
+      "terms": {
+        "deductible_paise": 1000000,
+        "coinsurance_rate": "0.10",
+        "out_of_pocket_cap_paise": 7500000
+      }
+    }
+  ],
+  "claims": [
+    {
+      "id": "aarav-acl-surgery",
+      "member_id": "aarav",
+      "service_date": null,
+      "status": "upcoming",
+      "lines": [
+        {
+          "description": "Arthroscopically aided ACL reconstruction",
+          "cpt": "29888",
+          "billed_paise": 35000000
+        },
+        {
+          "description": "Knee arthroscopy with meniscectomy",
+          "cpt": "29881",
+          "billed_paise": 10000000
+        }
+      ],
+      "diagnoses": [
+        "Complete ACL tear",
+        "Medial meniscus tear"
+      ]
+    },
+    {
+      "id": "priya-pt",
+      "member_id": "priya",
+      "service_date": "2026-10-15",
+      "status": "incurred",
+      "lines": [
+        {
+          "description": "Combined invoice total; per-code allocation and timed units not stated",
+          "cpt": "97161 + 97110",
+          "billed_paise": 3000000
+        }
+      ],
+      "diagnoses": [
+        "Chronic back pain (invoice description; exact ICD-10 not supplied)"
+      ]
+    }
+  ],
+  "user_question": "Estimate the household share."
+}

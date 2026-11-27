@@ -49,4 +49,69 @@ describe("assessment results UI", () => {
     expect(screen.getByText(/Family mode shares each plan's deductible/)).toBeInTheDocument();
     expect(screen.getByText(/Plan B's ₹10,000 deductible is used before Priya's PT claim/)).toBeInTheDocument();
   });
+
+  it("switches themes and retains the preference on remount", () => {
+    localStorage.setItem("duco-theme", "light");
+    const first = render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Switch to dark mode" }));
+    first.unmount();
+    render(<App />);
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(screen.getByRole("button", { name: "Switch to light mode" })).toBeVisible();
+    localStorage.removeItem("duco-theme");
+  });
+
+  it("shows pending feedback, aborts the request and allows retry", async () => {
+    vi.mocked(fetch).mockImplementationOnce(() => new Promise(() => {}));
+    render(<App />);
+    const run = screen.getByRole("button", { name: /run sample case/i });
+    fireEvent.click(run);
+    expect(run).toBeDisabled();
+    expect(screen.getByRole("status")).toHaveTextContent("Processing the sample case");
+    const signal = vi.mocked(fetch).mock.calls[0][1]?.signal;
+    fireEvent.click(screen.getByRole("button", { name: "Stop request" }));
+    expect(signal?.aborted).toBe(true);
+    expect(run).toBeEnabled();
+    fireEvent.click(run);
+    await screen.findByText("Your coverage at a glance");
+  });
+
+  it("submits case documents from one picker with a typed question", async () => {
+    const { container } = render(<App />);
+    const picker = container.querySelector('input[type="file"]')!;
+    for (const [choice, filename] of [["Image", "bill.png"], ["PDF document", "report.pdf"], ["Image", "quote.jpg"]]) {
+      fireEvent.click(screen.getByRole("button", { name: "Add case input" }));
+      fireEvent.click(screen.getByRole("button", { name: new RegExp(choice) }));
+      fireEvent.change(picker, { target: { files: [new File(["fixture"], filename)] } });
+      expect(screen.getByRole("button", { name: "Remove " + filename })).toBeVisible();
+    }
+    fireEvent.change(screen.getByRole("textbox", { name: "Coverage question" }), { target: { value: "Who pays first?" } });
+    fireEvent.click(screen.getByRole("button", { name: "Analyze selected files" }));
+    await screen.findByText("Your coverage at a glance");
+    const body = vi.mocked(fetch).mock.calls[0][1]?.body as FormData;
+    expect(body.get("user_query")).toBe("Who pays first?");
+    expect((body.getAll("files")[1] as File).name).toBe("report.pdf");
+  });
+
+  it("starts with text only and submits the next answer with the prior case context", async () => {
+    const context = { pending: "primary", goals: ["order"], facts: {} };
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({
+      status: "clarify", message: "Which plan covers you as an employee?", context
+    }))).mockResolvedValueOnce(new Response(JSON.stringify({
+      status: "clarify", message: "Which is your dependent plan?", context: { ...context, pending: "secondary" }
+    })));
+    render(<App />);
+    const input = screen.getByRole("textbox", { name: "Coverage question" });
+    const send = screen.getByRole("button", { name: "Analyze selected files" });
+    fireEvent.change(input, { target: { value: "Who pays first?" } });
+    fireEvent.click(send);
+    await screen.findByText("Which plan covers you as an employee?");
+    expect(screen.queryByText("Your coverage at a glance")).toBeNull();
+    fireEvent.change(input, { target: { value: "Maple" } });
+    fireEvent.click(send);
+    await screen.findByText("Which is your dependent plan?");
+    const body = vi.mocked(fetch).mock.calls[1][1]?.body as FormData;
+    expect(JSON.parse(String(body.get("context")))).toEqual(context);
+    expect(body.getAll("files")).toHaveLength(0);
+  });
 });
