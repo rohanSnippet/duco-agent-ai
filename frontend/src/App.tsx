@@ -191,7 +191,7 @@ export default function App() {
         </ol>
       </details>
 
-      {/*<section className="workbench panel">
+      <section className="workbench panel">
         <div className="panel-title-row"><div><span className="eyebrow">SAMPLE SCENARIO</span><h2>Try the household example</h2></div><span className="offline-label"><span className="status-dot" /> Offline demo available</span></div>
         <div className="controls-grid">
           <label>Deductible model<select value={mode} onChange={(event) => setMode(event.target.value)}><option value="individual">Individual deductibles</option><option value="family">Family deductible</option></select></label>
@@ -202,7 +202,7 @@ export default function App() {
         {mode === "family" && <p className="family-note">Family mode shares each plan's deductible and out-of-pocket accumulator across both spouses. Claim order changes rollover: if surgery runs first, Plan B's ₹10,000 deductible is used before Priya's PT claim. See each claim's before/after accumulator trace.</p>}
         <div className="run-actions"><button className="primary-button" onClick={runDemo} disabled={busy}>{busy ? <span className="spinner" /> : <Sparkles size={17} />}{busy ? "Working through the case…" : "Run sample case"}<ArrowDown size={16} /></button></div>
 
-      </section>*/}
+      </section>
 
       {result && <>
         <section className="results-heading"><div><span className="eyebrow">ASSESSMENT RESULTS</span><h2>Your coverage at a glance</h2><p className="result-mode">{result.mode === "live_openai" ? "Live tool-using agent" : "Offline deterministic demo"} · {result.deductible_mode} deductibles · {result.claim_order.replace("-", " ")}</p>{result.status === "needs_user_input" && <p className="result-mode needs-input">Additional information or clearer source details are needed before submission.</p>}</div><div className="out-of-pocket"><small>ESTIMATED PATIENT SHARE</small><strong>{inr(result.cob_summary.patient_total)}</strong><span>under displayed mock assumptions</span></div></section>
